@@ -1,0 +1,729 @@
+"""FastAPI application: REST endpoints + static single-page UI."""
+import asyncio
+import json
+import logging
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from pathlib import Path
+from urllib.parse import urlparse
+
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from .db import SessionLocal, get_db, init_db
+from .models import Word, WritingSession, utcnow
+from .services import enrich as enrich_service
+from .services import config as config_service
+from .services import grammar, llm
+from .services import quiz as quiz_service
+from .services import writing as writing_service
+from .services import translate, tts
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = BASE_DIR / "static"
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="Vocabulary Trainer", version="1.0", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+
+
+@app.middleware("http")
+async def local_only(request: Request, call_next):
+    """Keep a localhost-only app localhost-only.
+
+    Two attacks matter for a server bound to 127.0.0.1 that a browser can reach:
+
+    * DNS rebinding - a site whose domain re-resolves to 127.0.0.1 talks to this
+      server as same-origin. The Host header still carries the attacker domain,
+      so rejecting foreign Host values stops it.
+    * Cross-site requests from any open tab - /api/words/stream is a GET that
+      writes to the database, so an <img src=...> on a hostile page would reach
+      it. Origin and Sec-Fetch-Site identify those; both are absent for curl and
+      for same-origin navigation, which stays allowed.
+    """
+    hostname = urlparse(f"//{request.headers.get('host', '')}").hostname
+    if hostname not in LOCAL_HOSTS:
+        return JSONResponse({"detail": "Chỉ phục vụ truy cập từ localhost."}, status_code=403)
+
+    origin = request.headers.get("origin")
+    if origin and urlparse(origin).hostname not in LOCAL_HOSTS:
+        return JSONResponse({"detail": "Yêu cầu từ trang khác đã bị chặn."}, status_code=403)
+
+    if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+        return JSONResponse({"detail": "Yêu cầu từ trang khác đã bị chặn."}, status_code=403)
+
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.get("/", include_in_schema=False)
+def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+# --------------------------------------------------------------------------
+# Word list / stats
+# --------------------------------------------------------------------------
+SORTABLE = {
+    "word": Word.word,
+    "part_of_speech": Word.part_of_speech,
+    "score": Word.score,
+    "times_seen": Word.times_seen,
+    "last_reviewed": Word.last_reviewed,
+    "date_added": Word.date_added,
+}
+
+
+@app.get("/api/words")
+def list_words(
+    q: str = "",
+    sort: str = "date_added",
+    order: str = "desc",
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    query = db.query(Word)
+    if q.strip():
+        pattern = f"%{q.strip().lower()}%"
+        query = query.filter(
+            func.lower(Word.word).like(pattern) | func.lower(Word.part_of_speech).like(pattern)
+        )
+    column = SORTABLE.get(sort, Word.date_added)
+    query = query.order_by(column.desc() if order == "desc" else column.asc())
+    return [w.to_dict() for w in query.all()]
+
+
+@app.get("/api/stats")
+def stats(db: Session = Depends(get_db)) -> dict:
+    total = db.query(func.count(Word.id)).scalar() or 0
+    average = db.query(func.avg(Word.score)).scalar() or 0
+    week_ago = utcnow() - timedelta(days=7)
+    return {
+        "total": total,
+        "average_score": round(float(average), 1),
+        "added_this_week": db.query(func.count(Word.id)).filter(Word.date_added >= week_ago).scalar()
+        or 0,
+        "due_for_review": db.query(func.count(Word.id)).filter(Word.score < 30).scalar() or 0,
+    }
+
+
+# --------------------------------------------------------------------------
+# Adding words (streamed, one server-sent event per word)
+# --------------------------------------------------------------------------
+def _split_words(raw: str) -> list[str]:
+    parts = [p.strip().lower() for p in raw.replace("\n", ",").split(",")]
+    return list(dict.fromkeys([p for p in parts if p]))
+
+
+# Columns a client is allowed to persist; anything else in a preview payload
+# (source, typed_as, missing, ...) is presentation metadata and is dropped.
+SAVEABLE = {
+    "word", "part_of_speech", "vn_definition", "en_definition", "phonetic",
+    "vn_word", "examples_en", "examples_vn", "synonyms_en", "synonyms_vn",
+    "antonyms_en", "antonyms_vn", "other_forms", "example_pool",
+}
+
+
+def _preview(term: str) -> dict:
+    """Blocking: enrich one term without touching the database."""
+    db = SessionLocal()
+    try:
+        data = enrich_service.enrich(term)
+        existing = db.query(Word).filter(func.lower(Word.word) == data["word"]).first()
+        if existing:
+            return {"status": "duplicate", "typed": term, "data": existing.to_dict()}
+        return {"status": "preview", "typed": term, "data": data}
+    except Exception as exc:  # noqa: BLE001 - one bad term must not kill the batch
+        logging.getLogger("vocab").exception("lookup failed for %s", term)
+        return {"status": "error", "typed": term, "data": {"word": term}, "error": str(exc)}
+    finally:
+        db.close()
+
+
+@app.get("/api/words/stream")
+async def add_words_stream(words: str = Query(..., description="Comma/newline separated")):
+    """Look terms up and stream previews back; nothing is saved here.
+
+    Saving is a separate, explicit POST /api/words so a lookup can be discarded.
+    """
+    targets = _split_words(words)
+
+    async def events():
+        yield f"data: {json.dumps({'status': 'begin', 'words': targets})}\n\n"
+        for word in targets:
+            result = await asyncio.to_thread(_preview, word)
+            yield f"data: {json.dumps(result)}\n\n"
+        yield f"data: {json.dumps({'status': 'done'})}\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# --------------------------------------------------------------------------
+# Per-word actions
+# --------------------------------------------------------------------------
+@app.post("/api/words", status_code=201)
+def save_word(payload: dict = Body(...), db: Session = Depends(get_db)) -> dict:
+    """Persist a previewed lookup the user chose to keep."""
+    word = (payload.get("word") or "").strip().lower()
+    if not word:
+        raise HTTPException(status_code=400, detail="Thiếu từ cần lưu.")
+
+    existing = db.query(Word).filter(func.lower(Word.word) == word).first()
+    if existing:
+        return existing.to_dict()
+
+    fields = {k: v for k, v in payload.items() if k in SAVEABLE and k != "word"}
+    row = Word(word=word, score=config_service.get("new_word_score"), **fields)
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row.to_dict()
+
+
+@app.post("/api/translate")
+async def translate_texts(payload: dict = Body(...)) -> dict:
+    """Ad-hoc EN->VI, used by preview cards that have no database row yet."""
+    texts = [str(t) for t in (payload.get("texts") or [])][:12]
+    return {"translations": await asyncio.to_thread(translate.many_to_vi, texts)}
+
+
+def _as_int(value, default: int = 0) -> int:
+    """Tolerant int cast - a malformed field is a bad request, not a crash."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _require(db: Session, word_id: int) -> Word:
+    row = db.get(Word, word_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Word not found")
+    return row
+
+
+@app.delete("/api/words/{word_id}")
+def delete_word(word_id: int, db: Session = Depends(get_db)) -> dict:
+    db.delete(_require(db, word_id))
+    db.commit()
+    return {"status": "deleted", "id": word_id}
+
+
+@app.patch("/api/words/{word_id}")
+def edit_word(word_id: int, payload: dict = Body(...), db: Session = Depends(get_db)) -> dict:
+    """Manual fill-in for whatever the automatic lookup could not find."""
+    row = _require(db, word_id)
+    editable = {
+        "part_of_speech",
+        "vn_word",
+        "vn_definition",
+        "en_definition",
+        "examples_en",
+        "examples_vn",
+        "synonyms_en",
+        "antonyms_en",
+    }
+    for key, value in payload.items():
+        if key in editable:
+            setattr(row, key, value)
+    db.commit()
+    return row.to_dict()
+
+
+@app.post("/api/words/{word_id}/reset")
+def reset_word_score(word_id: int, db: Session = Depends(get_db)) -> dict:
+    """Send one word back to zero, keeping its history counters intact."""
+    row = _require(db, word_id)
+    row.score = 0
+    db.commit()
+    db.refresh(row)
+    return row.to_dict()
+
+
+@app.post("/api/words/{word_id}/examples")
+async def another_example(word_id: int) -> dict:
+    """Replace both examples with sentences the user has not seen yet."""
+
+    def work() -> dict:
+        db = SessionLocal()
+        try:
+            row = db.get(Word, word_id)
+            if not row:
+                raise HTTPException(status_code=404, detail="Word not found")
+            used = list(row.examples_en or [])
+            chosen, pool = enrich_service.fresh_examples(row.word, used, list(row.example_pool or []))
+            if not chosen:
+                return {"status": "empty", "word": row.to_dict()}
+            row.examples_en = chosen
+            row.examples_vn = []  # stale translations must not survive new text
+            row.example_pool = pool
+            db.commit()
+            db.refresh(row)
+            return {"status": "ok", "word": row.to_dict()}
+        finally:
+            db.close()
+
+    return await asyncio.to_thread(work)
+
+
+@app.post("/api/words/{word_id}/translate")
+async def translate_field(word_id: int, field: str = Query(...)) -> dict:
+    """On-demand translation, cached into the row so it is paid for once."""
+    mapping = {
+        "examples": ("examples_en", "examples_vn"),
+        "synonyms": ("synonyms_en", "synonyms_vn"),
+        "antonyms": ("antonyms_en", "antonyms_vn"),
+    }
+    if field not in mapping:
+        raise HTTPException(status_code=400, detail="Unknown field")
+
+    def work() -> dict:
+        db = SessionLocal()
+        try:
+            row = db.get(Word, word_id)
+            if not row:
+                raise HTTPException(status_code=404, detail="Word not found")
+            source, target = mapping[field]
+            if not getattr(row, target):
+                setattr(row, target, translate.many_to_vi(getattr(row, source) or []))
+                db.commit()
+                db.refresh(row)
+            return row.to_dict()
+        finally:
+            db.close()
+
+    return await asyncio.to_thread(work)
+
+
+@app.get("/api/tts")
+async def speak(text: str = Query(...), accent: str = Query("us")):
+    path = await asyncio.to_thread(tts.synthesize, text, accent)
+    if not path:
+        raise HTTPException(status_code=503, detail="Không tạo được audio (kiểm tra kết nối mạng)")
+    return FileResponse(path, media_type="audio/mpeg")
+
+
+@app.post("/api/words/quick-add")
+async def quick_add(payload: dict = Body(...)) -> dict:
+    """Look a single word up and save it in one step.
+
+    Used by the writing screen, where a suggested word should join the
+    collection without leaving the exercise.
+    """
+    term = (payload.get("word") or "").strip().lower()
+    if not term:
+        raise HTTPException(status_code=400, detail="No word given.")
+
+    def work() -> dict:
+        db = SessionLocal()
+        try:
+            existing = db.query(Word).filter(func.lower(Word.word) == term).first()
+            if existing:
+                return {"status": "duplicate", "word": existing.to_dict()}
+
+            data = enrich_service.enrich(term)
+            data.pop("missing", None)
+            data.pop("typed_as", None)
+            data.pop("source", None)
+            row = Word(**data, score=config_service.get("new_word_score"))
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+            return {"status": "added", "word": row.to_dict()}
+        finally:
+            db.close()
+
+    return await asyncio.to_thread(work)
+
+
+# --------------------------------------------------------------------------
+# Settings
+# --------------------------------------------------------------------------
+@app.get("/api/settings")
+def read_settings() -> dict:
+    return {"groups": config_service.describe(), "values": config_service.all_settings()}
+
+
+@app.put("/api/settings")
+def write_settings(payload: dict = Body(...)) -> dict:
+    values = config_service.update(payload.get("values") or payload)
+    return {"groups": config_service.describe(), "values": values}
+
+
+@app.post("/api/settings/reset")
+def reset_settings() -> dict:
+    config_service.update(config_service.DEFAULTS)
+    return {"groups": config_service.describe(), "values": config_service.all_settings()}
+
+
+# --------------------------------------------------------------------------
+# Progress dashboard
+# --------------------------------------------------------------------------
+@app.get("/api/dashboard")
+def dashboard(db: Session = Depends(get_db)) -> dict:
+    """Everything the progress screen needs, in one round trip."""
+    words = db.query(Word).all()
+    total = len(words)
+    scores = [w.score or 0 for w in words]
+    now = utcnow()
+    week_ago = now - timedelta(days=7)
+
+    def share(count: int) -> float:
+        return round(count * 100 / total, 1) if total else 0.0
+
+    bands = [
+        {"label": "Needs work", "range": "0–49",
+         "count": sum(1 for s in scores if s < 50), "tone": "low"},
+        {"label": "Getting there", "range": "50–79",
+         "count": sum(1 for s in scores if 50 <= s < 80), "tone": "mid"},
+        {"label": "Strong", "range": "80–100",
+         "count": sum(1 for s in scores if s >= 80), "tone": "high"},
+    ]
+    for band in bands:
+        band["percent"] = share(band["count"])
+
+    reviewed_days = {w.last_reviewed.date() for w in words if w.last_reviewed}
+    sessions = db.query(WritingSession).filter(WritingSession.status == "saved").all()
+    reviewed_days |= {s.corrected_at.date() for s in sessions if s.corrected_at}
+
+    streak = 0
+    day = now.date()
+    while day in reviewed_days:
+        streak += 1
+        day -= timedelta(days=1)
+
+    writing_scores = [s.score for s in sessions if s.score is not None]
+    timeline = sorted(
+        ({"date": (s.corrected_at or s.created_at).isoformat() + "Z", "score": s.score}
+         for s in sessions if s.score is not None),
+        key=lambda item: item["date"],
+    )
+
+    return {
+        "words": {
+            "total": total,
+            "average": round(sum(scores) / total, 1) if total else 0,
+            "bands": bands,
+            "at_least_50": {"count": sum(1 for s in scores if s >= 50),
+                            "percent": share(sum(1 for s in scores if s >= 50))},
+            "at_least_80": {"count": sum(1 for s in scores if s >= 80),
+                            "percent": share(sum(1 for s in scores if s >= 80))},
+            "perfect": {"count": sum(1 for s in scores if s >= 100),
+                        "percent": share(sum(1 for s in scores if s >= 100))},
+            "never_practised": sum(1 for w in words if not (w.times_seen or 0)),
+        },
+        "effort": {
+            "streak_days": streak,
+            "added_this_week": sum(1 for w in words if w.date_added and w.date_added >= week_ago),
+            "reviewed_this_week": sum(
+                1 for w in words if w.last_reviewed and w.last_reviewed >= week_ago
+            ),
+            "active_days_this_week": sum(1 for d in reviewed_days if d >= week_ago.date()),
+            "total_answers": sum(w.times_seen or 0 for w in words),
+            "accuracy": round(
+                sum(w.times_correct or 0 for w in words) * 100
+                / max(1, sum(w.times_seen or 0 for w in words)), 1
+            ),
+        },
+        "writing": {
+            "count": len(writing_scores),
+            "average": round(sum(writing_scores) / len(writing_scores), 1) if writing_scores else 0,
+            "best": max(writing_scores) if writing_scores else 0,
+            "latest": writing_scores[-1] if writing_scores else None,
+            "timeline": timeline,
+        },
+    }
+
+
+# --------------------------------------------------------------------------
+# Writing practice
+# --------------------------------------------------------------------------
+def _require_session(db: Session, session_id: int) -> WritingSession:
+    row = db.get(WritingSession, session_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết.")
+    return row
+
+
+@app.post("/api/writing/start")
+async def writing_start(payload: dict = Body(...)) -> dict:
+    """Generate a new translation exercise. Slow: it calls a language model."""
+
+    def work() -> dict:
+        db = SessionLocal()
+        try:
+            corpus = db.query(Word).all()
+            exercise = writing_service.build_exercise(
+                corpus,
+                _as_int(payload.get("length"), writing_service.DEFAULT_PARAGRAPH_WORDS),
+            )
+            notice = exercise.pop("notice", None)
+            row = WritingSession(**exercise)
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+            return {**row.to_dict(), "notice": notice}
+        finally:
+            db.close()
+
+    try:
+        return await asyncio.to_thread(work)
+    except llm.LLMUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/writing/{session_id}/grade")
+async def writing_grade(session_id: int, payload: dict = Body(...)) -> dict:
+    """Mark a submission. The first attempt is the one that counts.
+
+    Re-grading after edits shows updated feedback but never rewrites the score
+    already earned, otherwise the exercise would just be a retry loop.
+    """
+    text = (payload.get("text") or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Bài viết đang trống.")
+
+    def work() -> dict:
+        db = SessionLocal()
+        try:
+            row = _require_session(db, session_id)
+
+            # Keep the essay before anything can fail, so a grading outage never
+            # costs the learner their draft.
+            row.submitted_text = text
+            db.commit()
+
+            result = writing_service.grade(text, row.target_words or [], row.word_limit or 120,
+                                           row.dismissed or [])
+            first_attempt = row.score is None
+
+            if first_attempt:
+                row.score = result["score"]
+                row.status = "graded"
+                # Snapshot what was actually graded, so the history keeps the
+                # first attempt's mistakes rather than those of a later re-check.
+                row.error_count = len(result["errors"])
+                row.misspelled_targets = result["misspelled_targets"]
+                row.unused_targets = result["unused_targets"]
+                # "Typed wrong" means the word was not really known: drop its
+                # rate to zero straight away, as the learner asked.
+                for target in result["misspelled_targets"]:
+                    word = db.get(Word, target.get("id"))
+                    if word:
+                        word.score = 0
+                        word.times_seen = (word.times_seen or 0) + 1
+                        word.last_reviewed = utcnow()
+            db.commit()
+            return {**result, "recorded_score": row.score, "status": row.status,
+                    "first_attempt": first_attempt}
+        finally:
+            db.close()
+
+    try:
+        return await asyncio.to_thread(work)
+    except grammar.CheckFailed as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/writing/{session_id}/confirm")
+async def writing_confirm(session_id: int, payload: dict = Body(...)) -> dict:
+    """Store the score - but only once every reported mistake is really fixed."""
+    text = (payload.get("text") or "").strip()
+
+    def work() -> dict:
+        db = SessionLocal()
+        try:
+            row = _require_session(db, session_id)
+            if row.status == "saved":
+                return {"saved": True, "session": row.to_dict(), "remaining": []}
+            if row.score is None:
+                raise HTTPException(status_code=400, detail="Hãy nộp bài để chấm trước.")
+
+            result = writing_service.grade(text, row.target_words or [], row.word_limit or 120,
+                                           row.dismissed or [])
+            row.submitted_text = text
+
+            if not result["clean"]:
+                db.commit()
+                return {"saved": False, "remaining": result["errors"],
+                        "misspelled_targets": result["misspelled_targets"],
+                        "message": "Vẫn còn lỗi chưa sửa — điểm chưa được lưu."}
+
+            row.status = "saved"
+            row.corrected_at = utcnow()
+            db.commit()
+            db.refresh(row)
+            return {"saved": True, "session": row.to_dict(), "remaining": []}
+        finally:
+            db.close()
+
+    try:
+        return await asyncio.to_thread(work)
+    except grammar.CheckFailed as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/writing/{session_id}/dismiss")
+async def writing_dismiss(session_id: int, payload: dict = Body(...)) -> dict:
+    """Reject one finding as wrong and re-mark without it.
+
+    An automated checker gets things wrong; without this a bogus finding would
+    both cost points and block the score from ever being saved.
+    """
+    finding = (payload.get("id") or "").strip()
+    if not finding:
+        raise HTTPException(status_code=400, detail="No finding given.")
+
+    def work() -> dict:
+        db = SessionLocal()
+        try:
+            row = _require_session(db, session_id)
+            if row.status == "saved":
+                raise HTTPException(status_code=400, detail="This attempt is already saved.")
+
+            dismissed = list(row.dismissed or [])
+            if finding not in dismissed:
+                dismissed.append(finding)
+            row.dismissed = dismissed
+
+            result = writing_service.grade(
+                row.submitted_text or "", row.target_words or [], row.word_limit or 120, dismissed
+            )
+            # The recorded mark is re-derived, so removing a wrong finding gives
+            # back exactly the points it took.
+            row.score = result["score"]
+            row.error_count = len(result["errors"])
+            row.misspelled_targets = result["misspelled_targets"]
+            row.unused_targets = result["unused_targets"]
+            db.commit()
+            return {**result, "recorded_score": row.score, "dismissed": dismissed,
+                    "status": row.status, "first_attempt": False}
+        finally:
+            db.close()
+
+    try:
+        return await asyncio.to_thread(work)
+    except grammar.CheckFailed as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/writing/history")
+def writing_history(db: Session = Depends(get_db)) -> dict:
+    """Saved attempts, newest first, each with its change from the previous one."""
+    rows = (
+        db.query(WritingSession)
+        .filter(WritingSession.status == "saved")
+        .order_by(WritingSession.corrected_at.asc())
+        .all()
+    )
+    history, previous = [], None
+    for row in rows:
+        item = row.to_dict(include_prompt=False)
+        item["delta"] = None if previous is None else row.score - previous
+        previous = row.score
+        history.append(item)
+
+    scores = [r.score for r in rows if r.score is not None]
+    return {
+        "history": list(reversed(history)),
+        "count": len(scores),
+        "average": round(sum(scores) / len(scores), 1) if scores else 0,
+        "best": max(scores) if scores else 0,
+    }
+
+
+# --------------------------------------------------------------------------
+# Quiz
+# --------------------------------------------------------------------------
+@app.post("/api/study/start")
+def study_start(payload: dict = Body(...), db: Session = Depends(get_db)) -> dict:
+    """A study set uses the same sizing and the same 90/10 mastery split as a
+    quiz, but hands back whole word cards ordered weakest-first."""
+    corpus = db.query(Word).all()
+    if not corpus:
+        raise HTTPException(status_code=400, detail="Kho từ đang trống — hãy thêm từ trước.")
+
+    size, notice = quiz_service.resolve_study_size(
+        len(corpus),
+        payload.get("mode", "count"),
+        float(_as_int(payload.get("value"), quiz_service.MIN_COUNT)),
+    )
+    selected = quiz_service.pick_words(corpus, size)
+    selected.sort(key=lambda w: ((w.score if w.score is not None else 50), w.times_seen or 0))
+    return {"notice": notice, "total": len(selected), "words": [w.to_dict() for w in selected]}
+
+
+@app.post("/api/study/learned")
+def study_learned(payload: dict = Body(...), db: Session = Depends(get_db)) -> dict:
+    """Confirm a word as studied - only if the retyped spelling matches."""
+    row = _require(db, _as_int(payload.get("word_id"), -1))
+    matched, _ = quiz_service.check(row, "spelling", payload.get("typed", ""))
+    if not matched:
+        return {"matched": False, "word": row.word}
+
+    result = quiz_service.mark_studied(row)
+    row.last_reviewed = utcnow()
+    db.commit()
+    return {"matched": True, "word": row.word, **result}
+
+
+@app.post("/api/quiz/start")
+def quiz_start(payload: dict = Body(...), db: Session = Depends(get_db)) -> dict:
+    mode = payload.get("mode", "count")
+    value = float(_as_int(payload.get("value"), quiz_service.MIN_COUNT))
+
+    corpus = db.query(Word).all()
+    if not corpus:
+        raise HTTPException(status_code=400, detail="Kho từ đang trống — hãy thêm từ trước.")
+
+    size, notice = quiz_service.resolve_size(len(corpus), mode, value)
+    selected = quiz_service.pick_words(corpus, size)
+    questions = [quiz_service.build_question(w, corpus, i) for i, w in enumerate(selected)]
+    return {"notice": notice, "total": len(questions), "questions": questions}
+
+
+@app.post("/api/quiz/answer")
+def quiz_answer(payload: dict = Body(...), db: Session = Depends(get_db)) -> dict:
+    row = _require(db, _as_int(payload.get("word_id"), -1))
+    correct, expected = quiz_service.check(
+        row,
+        payload.get("type", "spelling"),
+        payload.get("answer", ""),
+        _as_int(payload.get("example_index"), -1),
+    )
+    result = quiz_service.apply_result(
+        row,
+        correct,
+        bool(payload.get("hint_used")),
+        _as_int(payload.get("elapsed_ms")),
+    )
+    row.last_reviewed = utcnow()
+    db.commit()
+
+    return {
+        "correct": correct,
+        "expected": expected,
+        "word": row.word,
+        "vn_definition": row.vn_definition,
+        **result,
+    }

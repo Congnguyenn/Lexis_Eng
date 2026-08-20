@@ -1,0 +1,267 @@
+# Lexis — a local English vocabulary trainer
+
+Collect words and phrases, study them as cards, drill them with spaced repetition,
+and practise writing against them. Everything runs on your own machine.
+
+Vietnamese appears only where it is the content: word meanings, example translations,
+and the writing prompts. The interface itself is in English.
+
+---
+
+## Setup
+
+Python 3.11 or newer.
+
+```bash
+python3.12 -m venv .venv        # or: uv venv --python 3.12 .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+python main.py                  # or: uvicorn main:app --reload
+```
+
+Open **http://127.0.0.1:8000**. Auto-generated API docs live at `/docs`.
+The first run creates `vocab.db` and `audio_cache/`.
+
+---
+
+## Security
+
+This app is localhost-only, and that is enforced in code rather than left to
+configuration. Three checks run on every request (`local_only` in `app/api.py`):
+
+| Risk | Why it is real | Defence |
+|---|---|---|
+| **DNS rebinding** | Any website can point its own domain at 127.0.0.1 and then talk to your server as same-origin. This is the main way localhost apps get attacked. | Reject any request whose `Host` header is not `localhost` / `127.0.0.1` / `::1`. |
+| **Cross-site requests** | `/api/words/stream` is a GET that writes, so an `<img src="http://127.0.0.1:8000/api/…">` on a hostile page would reach it. | Reject a foreign `Origin`, or a `Sec-Fetch-Site` of `cross-site` / `same-site`. |
+| **MIME sniffing, referrer leakage** | Browsers guessing content types; the page URL travelling with outbound requests. | `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. |
+
+Also checked and clean: uvicorn binds `127.0.0.1`, not `0.0.0.0` (do not change that —
+there is no authentication); no CORS middleware; everything injected into the DOM goes
+through `esc()`, which matters because content arrives from external APIs and not only
+from you; all queries use bound ORM parameters; mp3 filenames are server-generated hashes;
+malformed numeric input returns 400/404 rather than 500.
+
+One privacy trade-off, not a vulnerability: what you look up is sent to
+dictionaryapi.dev, Wiktionary, Datamuse, Tatoeba, LanguageTool, Google Translate and
+Google TTS. That is the cost of key-free services.
+
+---
+
+## The screens
+
+### Add
+Type one term, or several separated by commas or newlines. **Look up** only looks up —
+nothing is saved. Each result appears as a dashed card with **Save** and **Discard**,
+plus a **Save all** button for batches.
+
+Lookup chain, first source with an answer wins:
+
+| Order | Source | Covers |
+|---|---|---|
+| 1 | dictionaryapi.dev | common single words, with phonetics |
+| 2 | Wiktionary REST | idioms, collocations, rare words |
+| 3 | shortened variants of the phrase | free-form phrases that are not headwords |
+
+Step 2 is why `in lieu of` and `take a stab` resolve at all — dictionaryapi.dev returns
+404 for every phrase. Step 3 handles phrases you type loosely: `take a real stab` is in no
+dictionary, so the app drops interior words until `take a stab` matches, and says so on
+the card. The canonical form is what gets saved.
+
+Each card leads with the **Vietnamese equivalent** (`disprove` → *bác bỏ*), then the full
+definition. Phrases show the definition only: translating them word-for-word teaches the
+wrong thing (`take a stab` → *đâm một phát*).
+
+Examples come from Wiktionary/dictionaryapi topped up from the [Tatoeba](https://tatoeba.org)
+corpus. Synonyms and antonyms come from Datamuse (`rel_syn`/`rel_ant` for words, `ml` for
+phrases). Translation of examples and synonyms happens on demand and is cached.
+Every English string has a 🔊 button with **US** / **UK** options.
+
+### Study
+Pick a count or a share of the collection. 20 is the suggested count, not a floor —
+a shorter focused set is a valid choice.
+
+Each card shows the whole word: phonetics, part of speech, meanings, examples, synonyms,
+antonyms, other forms, audio. New cards are **read aloud automatically** — the word, its
+English definition, then both examples — with a Replay button and a toggle to turn it off.
+Retype the word to confirm and move on; Enter works. **Back** returns to the previous card
+and un-skips it, and the summary offers to run through everything you skipped.
+
+A study pass is worth the `study_pass` setting and does **not** raise `times_correct`.
+The word is on screen while you retype it, so this is exposure, not recall.
+
+### Quiz
+Six question types, chosen at random per word: pick the meaning, fill the blank, pick the
+synonym, Vietnamese → English, listening (audio only), spelling (audio plus definition).
+
+**Selection.** The collection splits around the mastery threshold. Each session is about
+90% words that need work and 10% already-known words, so the known ones still get checked.
+Inside each group the weight is `(100 − score) + 5`, plus 40 for a word never seen and
+×1.6 for anything under 30.
+
+**Scoring.** All four amounts are editable in Settings.
+
+| Outcome | Default |
+|---|---|
+| Correct, no hint | +5 |
+| Correct, hint used | +2 |
+| Wrong, no hint | −30 |
+| Wrong, hint used | −50 |
+| Wrong on a word above the reset threshold (70) | straight to 0 |
+
+A wrong answer costs more when a hint was used: help was on the table and the recall still
+failed. Missing a word you had mastered means the mastery was not real, so it goes to zero
+rather than losing a fixed amount.
+
+Answers are never sent to the browser. The server checks them against the database,
+normalising case, punctuation and spacing.
+
+### Write
+Generates a Vietnamese paragraph of the length you ask for (100 words or more, 150 by
+default), built from **5** words you have studied, containing an affirmative, a negative,
+a question and a passive sentence. Five new English words have their meanings woven into
+the same paragraph.
+
+The screen is split: Vietnamese on the left, your English on the right, so you can compare
+without scrolling. Required words are listed **without glosses** — recalling the meaning is
+the exercise. The five new words reveal their meaning on click, and each has **+ Add** to
+drop it straight into your collection.
+
+Write within the requested length (about 70% of the Vietnamese word count, ±10%).
+
+**Scoring, out of 100 — a clean, complete text scores exactly 100.** Every deduction is a
+setting.
+
+| Deduction | Default |
+|---|---|
+| per grammar mistake | −5 |
+| per spelling mistake | −3 |
+| per wording mistake | −1 |
+| per required word **misspelled** (its own score also drops to 0) | −8 |
+| per required word left unused | −4 |
+| length outside the allowed range | −10 |
+
+"Misspelled" and "unused" are told apart carefully, because the harsh branch also zeroes the
+word's own score. A **derived form counts as using the word** — *meticulousness* is correct
+English and is never punished. A target is only called misspelled when a near-miss token
+exists **and** the spellchecker independently rejected that token; otherwise the typo is
+already being charged for once and this check would double-charge it. A word that never
+appears was simply avoided, which costs essay points only.
+
+**Saving the score requires fixing the mistakes yourself.** The app lists every mistake
+with its context and a suggestion, but never applies it. Retype the corrections, then press
+**Save score**; it re-checks and refuses to save while anything remains.
+
+**Every finding can be dismissed.** An automated checker is sometimes wrong, so each mistake
+and each misspelled-word claim carries a **Dismiss** button. Dismissing re-marks the essay
+without that finding: the points come straight back and it stops blocking the save. Purely
+cosmetic complaints never appear in the first place — the text is whitespace-normalised
+before checking, so "too many consecutive spaces" cannot fire.
+
+The recorded score is the one from your **first** submission and does not change when you
+correct the text. Fixing is the condition for the score being kept, not a way to raise it —
+otherwise the exercise would just be a retry loop.
+
+### Words
+Second in the tab bar, next to Add: both screens are about building the collection, while
+Study, Quiz and Write are about practising it, and Progress and Settings close the row.
+
+Sortable table, search by word or part of speech, and per-row actions: new example, edit
+(fill in anything the lookup missed), **reset** the score to 0, delete. Score shows as a
+number and a colour bar.
+
+### Progress
+Average word score, answer accuracy, and how the collection is distributed across score
+bands, plus the share at 50+, 80+ and 100. The writing trend charts every saved essay.
+Effort is tracked separately: day streak, words added and reviewed this week, active days.
+
+### Settings
+Every number that moves a score, in one place, with its default beside it. Changes take
+effect on the next answer. **Restore defaults** puts everything back.
+
+---
+
+## Layout
+
+```
+main.py                    # entry point: python main.py | uvicorn main:app
+app/
+  api.py                   # REST endpoints, localhost guard, static hosting
+  db.py                    # engine, session, schema creation and additive migrations
+  models.py                # words, writing_sessions
+  services/
+    http.py                # shared JSON GET, retries once, never raises
+    dictionary.py          # source chain, Datamuse, phrase shortening
+    wiktionary.py          # fallback lexicon for idioms and phrases
+    examples.py            # Tatoeba corpus, sentence filtering and ranking
+    translate.py           # EN->VI, two providers, cached
+    tts.py                 # gTTS with an on-disk mp3 cache
+    enrich.py              # the lookup pipeline
+    quiz.py                # selection, question generation, scoring
+    llm.py                 # `claude` CLI wrapper for writing prompts
+    grammar.py             # LanguageTool checking
+    writing.py             # exercise construction and marking
+    config.py              # the settings table and its defaults
+static/                    # index.html + css + js, no build step
+audio_cache/               # generated mp3s
+vocab.db                   # SQLite, created on first run
+```
+
+---
+
+## What writing practice needs
+
+This is the only part that needs a language model: no dictionary API can compose a
+coherent Vietnamese paragraph around a given word list.
+
+- **Generating the prompt** shells out to the `claude` CLI already installed here, running
+  headless with your existing login — **no extra API key**. One to two minutes per
+  exercise, and it uses your Claude quota. If the paragraph comes back under 150 words the
+  app asks once more rather than shipping a thin exercise. If the CLI is missing, the app
+  says so plainly.
+- **Marking** uses the public [LanguageTool](https://languagetool.org) API — free, no key,
+  and it returns the exact span and a suggested fix for every mistake. When it refuses a
+  request the app repeats **the service's own message** instead of guessing at the cause,
+  and your draft is saved before marking starts, so an outage never costs you the essay.
+
+The split is deliberate: the model only does the creative half. Everything that produces a
+score is deterministic, so the same text always earns the same mark and you can see where
+each point went.
+
+Marking runs against `en-US` but **does not penalise British spelling or usage**
+(`colour`, `afterwards`), since the app teaches both accents.
+
+---
+
+## Known limits
+
+**Free-form phrases do not always resolve.** Dictionaries only hold the canonical form of
+an idiom. `take a real stab` is folded into `take a stab`, but an invented phrase exists
+nowhere. The card is still created with empty fields — save it and fill them in with Edit.
+
+**"Also used as" is an estimate.** No free API exposes real per-part-of-speech frequency.
+Datamuse's tag order is used as a proxy, cross-checked against the dictionary's ordering.
+
+**Single-word translation is imperfect.** Sentences translate well; an isolated synonym
+often does not (`spate` → *cái xẻng*). Read the synonym list in English.
+
+**Phrase synonyms are "means like", not strict synonyms.** Datamuse has no thesaurus
+relation for phrases, so the query is looser and can include stray results. Phrase antonyms
+are left empty because no free source provides them.
+
+**Writing exercises depend on the collection.** They want 10–20 studied words that have a
+Vietnamese meaning. While the collection is small the app tops the set up with unstudied
+words and says so on screen rather than quietly shipping a three-word exercise.
+
+**LanguageTool is rate-limited** to roughly 20 requests a minute on the free tier — ample
+for one person.
+
+**Offline behaviour.** Every outbound call is wrapped and retried once. A failed lookup
+produces a card with empty fields and a message; the app never dies because a service was
+unreachable. Marking is the exception: if LanguageTool cannot be reached the submission is
+refused rather than scored 100 by accident.
+
+---
+
+## Out of scope
+User accounts, a mobile app, .exe packaging, cloud deployment.

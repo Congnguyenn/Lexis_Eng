@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lexis — Vocabulary Trainer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark">L</span>
+      <div>
+        <h1>Lexis</h1>
+        <p>Vocabulary, spaced repetition and writing practice</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div class="chips" id="header-stats"></div>
+      <button class="icon-btn" id="theme-toggle" title="Toggle light / dark">◐</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab is-active" data-view="add">Add</button>
+    <button class="tab" data-view="db">Words</button>
+    <span class="tab-sep"></span>
+    <button class="tab" data-view="study">Study</button>
+    <button class="tab" data-view="quiz">Quiz</button>
+    <button class="tab" data-view="write">Write</button>
+    <span class="tab-sep"></span>
+    <button class="tab" data-view="progress">Progress</button>
+    <button class="tab" data-view="settings">Settings</button>
+  </nav>
+
+  <main>
+    <!-- ============================== ADD ============================== -->
+    <section class="view is-active" id="view-add">
+      <div class="panel">
+        <h2>Add words</h2>
+        <textarea id="add-input" rows="3" placeholder="surge, in lieu of, take a stab"></textarea>
+        <div class="row wrap">
+          <button class="btn primary" id="add-btn">Look up</button>
+          <button class="btn ghost hidden" id="add-save-all">Save all</button>
+          <span class="muted small" id="add-status"></span>
+        </div>
+      </div>
+      <div id="add-results" class="card-stack"></div>
+    </section>
+
+    <!-- ============================== STUDY ============================== -->
+    <section class="view" id="view-study">
+      <div class="panel" id="study-setup">
+        <h2>Study session</h2>
+        <div class="seg" id="study-mode">
+          <button class="seg-item is-active" data-mode="count">By count</button>
+          <button class="seg-item" data-mode="percent">By share</button>
+        </div>
+        <div class="row">
+          <input type="number" id="study-value" value="20" min="1" />
+          <span class="muted small" id="study-hint">Suggested: 20 words. Lower is fine.</span>
+        </div>
+        <label class="check"><input type="checkbox" id="study-autoplay" checked />
+          Read each new card aloud (word, meaning, examples)</label>
+        <button class="btn primary" id="study-start">Start</button>
+      </div>
+
+      <div class="hidden" id="study-play">
+        <div class="panel study-head">
+          <div class="progress"><div class="progress-bar" id="study-progress"></div></div>
+          <div class="row between">
+            <span id="study-score"></span>
+            <span class="muted small" id="study-counter"></span>
+          </div>
+        </div>
+        <div id="study-card" class="study-card"></div>
+        <div class="panel study-confirm">
+          <span class="label">Retype the word to confirm</span>
+          <div class="row wrap">
+            <input type="text" id="study-typed" autocomplete="off" spellcheck="false"
+                   autocapitalize="off" placeholder="type it…" />
+            <button class="btn primary" id="study-done">Done →</button>
+            <button class="btn ghost" id="study-skip">Skip</button>
+            <button class="btn ghost" id="study-back">← Back</button>
+            <button class="btn ghost" id="study-replay">🔊 Replay</button>
+          </div>
+          <div id="study-feedback" class="small"></div>
+        </div>
+      </div>
+      <div class="panel hidden" id="study-summary"></div>
+    </section>
+
+    <!-- ============================== QUIZ ============================== -->
+    <section class="view" id="view-quiz">
+      <div class="panel" id="quiz-setup">
+        <h2>Quiz session</h2>
+        <div class="seg" id="quiz-mode">
+          <button class="seg-item is-active" data-mode="count">By count</button>
+          <button class="seg-item" data-mode="percent">By share</button>
+        </div>
+        <div class="row">
+          <input type="number" id="quiz-value" value="20" min="1" />
+          <span class="muted small" id="quiz-hint">Minimum 20 words.</span>
+        </div>
+        <button class="btn primary" id="quiz-start">Start</button>
+      </div>
+
+      <div class="panel hidden" id="quiz-play">
+        <div class="progress"><div class="progress-bar" id="quiz-progress"></div></div>
+        <div class="row between">
+          <span class="badge" id="quiz-type"></span>
+          <span class="muted small" id="quiz-counter"></span>
+        </div>
+        <h2 id="quiz-prompt"></h2>
+        <p class="hint-text" id="quiz-hint-text"></p>
+        <div id="quiz-audio" class="row"></div>
+        <div id="quiz-answer-area"></div>
+        <div class="row">
+          <button class="btn primary" id="quiz-submit">Answer</button>
+          <button class="btn ghost" id="quiz-skip">Skip</button>
+        </div>
+        <div id="quiz-feedback"></div>
+      </div>
+      <div class="panel hidden" id="quiz-summary"></div>
+    </section>
+
+    <!-- ============================== WRITE ============================== -->
+    <section class="view" id="view-write">
+      <div class="panel" id="write-setup">
+        <h2>Writing practice</h2>
+        <p class="muted">Translate a Vietnamese paragraph built from words you have studied.</p>
+        <div class="row">
+          <input type="number" id="write-length" value="150" min="100" max="400" step="10" />
+          <span class="muted small">Vietnamese words in the paragraph (100 or more).
+            Every exercise uses 5 required words.</span>
+        </div>
+        <button class="btn primary" id="write-start">New exercise</button>
+        <p class="muted small" id="write-start-note">Takes up to a minute or two.</p>
+      </div>
+
+      <div class="hidden" id="write-play">
+        <div class="split">
+          <div class="panel split-pane">
+            <div class="row between wrap">
+              <span class="badge">Vietnamese</span>
+              <span class="muted small" id="write-limit"></span>
+            </div>
+            <p class="vn-para" id="write-paragraph"></p>
+            <div class="tag-row" id="write-kinds"></div>
+            <div class="pane-block">
+              <span class="label">Required words</span>
+              <div class="tag-row" id="write-target-list"></div>
+            </div>
+            <div class="pane-block">
+              <span class="label">New words — click to reveal</span>
+              <div class="new-words" id="write-new-words"></div>
+            </div>
+          </div>
+
+          <div class="panel split-pane">
+            <div class="row between wrap">
+              <span class="badge">Your English</span>
+              <span class="small" id="write-counter"></span>
+            </div>
+            <textarea id="write-text" placeholder="Write your translation here…"></textarea>
+            <div class="row wrap">
+              <button class="btn primary" id="write-grade">Submit</button>
+              <button class="btn primary hidden" id="write-confirm">Save score</button>
+              <button class="btn ghost" id="write-abandon">Discard</button>
+            </div>
+          </div>
+        </div>
+        <div id="write-result"></div>
+      </div>
+
+      <div class="panel" id="write-history"></div>
+    </section>
+
+    <!-- ============================== WORDS ============================== -->
+    <section class="view" id="view-db">
+      <div class="stat-grid" id="db-stats"></div>
+      <div class="panel">
+        <div class="row between wrap">
+          <input type="search" id="db-search" placeholder="Search word or part of speech…" />
+          <button class="btn ghost" id="db-add-jump">+ Add words</button>
+        </div>
+        <div class="table-wrap">
+          <table id="db-table">
+            <thead>
+              <tr>
+                <th data-sort="word">Word</th>
+                <th data-sort="part_of_speech">Type</th>
+                <th data-sort="score">Score</th>
+                <th data-sort="times_seen">Seen</th>
+                <th data-sort="last_reviewed">Last review</th>
+                <th data-sort="date_added">Added</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="db-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== PROGRESS ============================== -->
+    <section class="view" id="view-progress">
+      <div id="progress-body"></div>
+    </section>
+
+    <!-- ============================== SETTINGS ============================== -->
+    <section class="view" id="view-settings">
+      <div class="panel">
+        <h2>Scoring settings</h2>
+        <p class="muted">Every number that moves a score. Changes apply to the next answer.</p>
+        <div id="settings-body"></div>
+        <div class="row wrap">
+          <button class="btn primary" id="settings-save">Save</button>
+          <button class="btn ghost" id="settings-reset">Restore defaults</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="modal" class="modal hidden">
+    <div class="modal-box"><button class="icon-btn close" id="modal-close">✕</button><div id="modal-body"></div></div>
+  </div>
+  <div id="toasts" class="toasts"></div>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>
