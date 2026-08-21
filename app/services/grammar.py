@@ -17,9 +17,12 @@ API_URL = "https://api.languagetool.org/v2/check"
 MAX_CHARS = 18_000        # the public endpoint refuses anything over 20,000
 RETRY_PAUSE = 1.5         # a transient fault needs a gap, not an instant repeat
 
-# Fallback weights; live values come from the settings table.
+# Fallback weights; live values come from the settings table. The last three
+# kinds are raised by services/review.py, and are priced through the same map
+# so every finding, whatever found it, is scored in one place.
 PENALTY_KEYS = {"grammar": "writing_grammar", "spelling": "writing_spelling",
-                "other": "writing_style"}
+                "other": "writing_style", "wordchoice": "writing_wordchoice",
+                "usage": "writing_usage", "meaning": "writing_meaning"}
 
 # The check runs against en-US, so British usage gets flagged. This app teaches
 # both accents, so a British spelling is a valid choice, not a mistake.
@@ -151,4 +154,4 @@ def penalty(errors: list[dict], settings: dict | None = None) -> int:
     from . import config
 
     settings = settings or config.all_settings()
-    return sum(settings[PENALTY_KEYS[e["kind"]]] for e in errors)
+    return sum(settings[PENALTY_KEYS.get(e["kind"], "writing_style")] for e in errors)

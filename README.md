@@ -200,6 +200,7 @@ app/
     quiz.py                # selection, question generation, scoring
     llm.py                 # `claude` CLI wrapper for writing prompts
     grammar.py             # LanguageTool checking
+    review.py              # model review: word choice, usage, meaning
     writing.py             # exercise construction and marking
     config.py              # the settings table and its defaults
 static/                    # index.html + css + js, no build step
@@ -211,22 +212,31 @@ vocab.db                   # SQLite, created on first run
 
 ## What writing practice needs
 
-This is the only part that needs a language model: no dictionary API can compose a
-coherent Vietnamese paragraph around a given word list.
+A language model is needed twice here: to compose the Vietnamese paragraph, and to read
+the translation back against it. No dictionary API can do either.
 
 - **Generating the prompt** shells out to the `claude` CLI already installed here, running
   headless with your existing login — **no extra API key**. One to two minutes per
   exercise, and it uses your Claude quota. If the paragraph comes back under 150 words the
   app asks once more rather than shipping a thin exercise. If the CLI is missing, the app
   says so plainly.
-- **Marking** uses the public [LanguageTool](https://languagetool.org) API — free, no key,
-  and it returns the exact span and a suggested fix for every mistake. When it refuses a
-  request the app repeats **the service's own message** instead of guessing at the cause,
-  and your draft is saved before marking starts, so an outage never costs you the essay.
+- **Marking** runs two checkers, because one is not enough:
+  - the public [LanguageTool](https://languagetool.org) API — free, no key — for spelling,
+    agreement and punctuation. When it refuses a request the app repeats **the service's
+    own message** instead of guessing at the cause.
+  - a second reading by the model, against the Vietnamese source, for the mistakes
+    LanguageTool cannot see: a real word used with the wrong meaning (*invest* the blood
+    pressure, sufficient *patient*), invented collocations and malformed clauses, and
+    English that says something the Vietnamese did not. LanguageTool passes all of these,
+    because they parse.
 
-The split is deliberate: the model only does the creative half. Everything that produces a
-score is deterministic, so the same text always earns the same mark and you can see where
-each point went.
+  Your draft is saved before marking starts, so an outage never costs you the essay.
+
+Every finding, from either checker, carries a span, a Vietnamese explanation and a fix, is
+priced by its kind in **Settings**, and can be dismissed if you think it is wrong — which
+gives its points back. A model detects mistakes; it never decides the mark. Each group of
+deductions is capped, so a weak translation lands on a score that still means something
+instead of bottoming out at zero.
 
 Marking runs against `en-US` but **does not penalise British spelling or usage**
 (`colour`, `afterwards`), since the app teaches both accents.
@@ -258,8 +268,8 @@ for one person.
 
 **Offline behaviour.** Every outbound call is wrapped and retried once. A failed lookup
 produces a card with empty fields and a message; the app never dies because a service was
-unreachable. Marking is the exception: if LanguageTool cannot be reached the submission is
-refused rather than scored 100 by accident.
+unreachable. Marking is the exception: if either checker cannot be reached the submission
+is refused rather than scored high by accident.
 
 ---
 

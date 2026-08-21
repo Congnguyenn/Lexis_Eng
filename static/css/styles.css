@@ -291,6 +291,9 @@ tbody tr:hover { background: var(--surface-2); }
 .err-item.err-grammar  { border-left-color: var(--bad); }
 .err-item.err-spelling { border-left-color: var(--warn); }
 .err-item.err-other    { border-left-color: var(--ink-soft); }
+.err-item.err-wordchoice { border-left-color: var(--bad); }
+.err-item.err-usage    { border-left-color: var(--warn); }
+.err-item.err-meaning  { border-left-color: var(--bad); }
 .err-item .ctx { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .78rem;
   margin-top: 4px; opacity: .8; }
 

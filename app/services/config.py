@@ -28,6 +28,14 @@ DEFAULTS: dict[str, int] = {
     "writing_grammar": 5,
     "writing_spelling": 3,
     "writing_style": 1,
+    # Meaning-level findings from the model review (see services/review.py)
+    "writing_wordchoice": 8,
+    "writing_usage": 4,
+    "writing_meaning": 6,
+    # Ceilings per group. A weak translation can carry twenty findings; without a
+    # ceiling every such text lands on 0 and the score stops telling them apart.
+    "writing_grammar_cap": 30,
+    "writing_meaning_cap": 40,
     "writing_misspelled_target": 8,
     "writing_unused_target": 4,
     "writing_length": 10,
@@ -48,6 +56,11 @@ LABELS: dict[str, str] = {
     "writing_grammar": "Writing: grammar mistake",
     "writing_spelling": "Writing: spelling mistake",
     "writing_style": "Writing: wording mistake",
+    "writing_wordchoice": "Writing: wrong word for the meaning",
+    "writing_usage": "Writing: unnatural or malformed English",
+    "writing_meaning": "Writing: meaning differs from the Vietnamese",
+    "writing_grammar_cap": "Writing: most points grammar and spelling can cost",
+    "writing_meaning_cap": "Writing: most points word choice and meaning can cost",
     "writing_misspelled_target": "Writing: required word misspelled",
     "writing_unused_target": "Writing: required word unused",
     "writing_length": "Writing: length out of range",
@@ -61,8 +74,10 @@ GROUPS: list[dict] = [
                                              "known_share_percent", "quiz_min_words",
                                              "quiz_min_percent"]},
     {"title": "Writing deductions", "keys": ["writing_grammar", "writing_spelling", "writing_style",
-                                             "writing_misspelled_target", "writing_unused_target",
-                                             "writing_length"]},
+                                             "writing_wordchoice", "writing_usage",
+                                             "writing_meaning", "writing_grammar_cap",
+                                             "writing_meaning_cap", "writing_misspelled_target",
+                                             "writing_unused_target", "writing_length"]},
 ]
 
 

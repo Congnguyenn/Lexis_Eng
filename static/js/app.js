@@ -865,12 +865,13 @@ document.addEventListener('click', async (event) => {
 });
 
 function errorList(errors) {
-  const kindLabel = { grammar: 'grammar', spelling: 'spelling', other: 'wording' };
+  const kindLabel = { grammar: 'grammar', spelling: 'spelling', other: 'wording',
+    wordchoice: 'wrong word', usage: 'unnatural English', meaning: 'meaning changed' };
   return errors.map((error) => `
     <div class="err-item err-${error.kind}">
       <div class="row between" style="margin:0;gap:12px;align-items:flex-start">
         <div>
-          <div><span class="badge alt">${kindLabel[error.kind]}</span>
+          <div><span class="badge alt">${kindLabel[error.kind] || error.kind}</span>
             <b>${esc(error.fragment) || '<i class="muted">(spacing)</i>'}</b>
             ${error.suggestions.length ? `→ ${error.suggestions.map(esc).join(' / ')}` : ''}</div>
           <div class="muted small">${esc(error.message)}</div>

@@ -514,7 +514,7 @@ async def writing_grade(session_id: int, payload: dict = Body(...)) -> dict:
             db.commit()
 
             result = writing_service.grade(text, row.target_words or [], row.word_limit or 120,
-                                           row.dismissed or [])
+                                           row.dismissed or [], row.vn_paragraph or "")
             first_attempt = row.score is None
 
             if first_attempt:
@@ -541,7 +541,7 @@ async def writing_grade(session_id: int, payload: dict = Body(...)) -> dict:
 
     try:
         return await asyncio.to_thread(work)
-    except grammar.CheckFailed as exc:
+    except (grammar.CheckFailed, llm.LLMUnavailable) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
@@ -560,7 +560,7 @@ async def writing_confirm(session_id: int, payload: dict = Body(...)) -> dict:
                 raise HTTPException(status_code=400, detail="Hãy nộp bài để chấm trước.")
 
             result = writing_service.grade(text, row.target_words or [], row.word_limit or 120,
-                                           row.dismissed or [])
+                                           row.dismissed or [], row.vn_paragraph or "")
             row.submitted_text = text
 
             if not result["clean"]:
@@ -579,7 +579,7 @@ async def writing_confirm(session_id: int, payload: dict = Body(...)) -> dict:
 
     try:
         return await asyncio.to_thread(work)
-    except grammar.CheckFailed as exc:
+    except (grammar.CheckFailed, llm.LLMUnavailable) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
@@ -607,7 +607,8 @@ async def writing_dismiss(session_id: int, payload: dict = Body(...)) -> dict:
             row.dismissed = dismissed
 
             result = writing_service.grade(
-                row.submitted_text or "", row.target_words or [], row.word_limit or 120, dismissed
+                row.submitted_text or "", row.target_words or [], row.word_limit or 120,
+                dismissed, row.vn_paragraph or "",
             )
             # The recorded mark is re-derived, so removing a wrong finding gives
             # back exactly the points it took.
@@ -623,7 +624,7 @@ async def writing_dismiss(session_id: int, payload: dict = Body(...)) -> dict:
 
     try:
         return await asyncio.to_thread(work)
-    except grammar.CheckFailed as exc:
+    except (grammar.CheckFailed, llm.LLMUnavailable) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 

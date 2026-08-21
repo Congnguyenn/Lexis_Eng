@@ -1,9 +1,14 @@
 """Writing practice: build a translation exercise, then grade the attempt.
 
-Division of labour is deliberate. The language model only writes the Vietnamese
-prompt - the creative half. Everything that produces a score is deterministic
-(LanguageTool plus fixed arithmetic), so the same submission always earns the
-same mark and the learner can see exactly where each point went.
+Two checkers run over every submission, because one is not enough. LanguageTool
+catches what is malformed; it cannot catch English that parses perfectly and
+still says the wrong thing ("invest the blood pressure", "sufficient patient"),
+which is most of what a translation exercise is trying to teach. services/review
+supplies that second reading against the Vietnamese source.
+
+The arithmetic stays fixed and visible: every finding, from either checker, is
+priced by its kind in the settings table, and the learner can see and reject
+each one. Only the *detection* of a mistake involves a model — never the sum.
 """
 import difflib
 import os
@@ -11,7 +16,7 @@ import random
 import re
 import textwrap
 
-from . import config, grammar, llm
+from . import config, grammar, llm, review
 
 TARGET_WORDS = 5           # learned words the paragraph must build on
 NEW_WORDS = 5
@@ -200,19 +205,37 @@ def signature(kind: str, label: str) -> str:
     return f"{kind}:{re.sub(r'[^a-z0-9]+', '-', label.lower()).strip('-')[:80]}"
 
 
+def _overlaps(finding: dict, taken: list[tuple[int, int]]) -> bool:
+    start, end = finding["offset"], finding["offset"] + finding["length"]
+    return any(start < other_end and other_start < end for other_start, other_end in taken)
+
+
 def grade(text: str, session_targets: list[dict], word_limit: int,
-          dismissed: list[str] | None = None) -> dict:
+          dismissed: list[str] | None = None, vn_paragraph: str = "") -> dict:
     """Score one submission out of 100. A clean, complete text scores 100.
 
     Findings the learner has rejected are dropped before anything is counted:
     an automated checker is sometimes wrong, and a wrong finding must not be
     able to lock the score out of the history forever.
+
+    Without `vn_paragraph` only the grammar checker runs, and the mark is worth
+    little: a text can be free of grammar mistakes and still be a bad
+    translation. Every caller that holds the source should pass it.
     """
     settings = config.all_settings()
     rejected = set(dismissed or [])
 
     raw_errors = grammar.check(text)
     spelling_tokens = {e["fragment"] for e in raw_errors if e["kind"] == "spelling"}
+
+    # A span LanguageTool already charged for is not charged twice, whatever
+    # the second reading calls it.
+    taken = [(e["offset"], e["offset"] + e["length"]) for e in raw_errors]
+    for finding in review.review(grammar.normalise(text), vn_paragraph, session_targets):
+        if not _overlaps(finding, taken):
+            taken.append((finding["offset"], finding["offset"] + finding["length"]))
+            raw_errors.append(finding)
+    raw_errors.sort(key=lambda e: e["offset"])
 
     errors = [e for e in raw_errors
               if signature(e["kind"], f"{e['fragment']} {e['message']}") not in rejected]
@@ -223,8 +246,16 @@ def grade(text: str, session_targets: list[dict], word_limit: int,
     low, high = word_limit * (1 - LENGTH_TOLERANCE), word_limit * (1 + LENGTH_TOLERANCE)
     length_ok = low <= written <= high
 
+    # Each group is capped: past a point, more findings say "this needs rewriting",
+    # not "this is worse than the last text that also needed rewriting", and an
+    # uncapped sum puts every weak attempt on 0 where none can be told apart.
+    by_kind = lambda *kinds: [e for e in errors if e["kind"] in kinds]
+    capped = lambda found, cap: min(grammar.penalty(found, settings), settings[cap])
     deductions = [
-        ("Grammar and spelling", grammar.penalty(errors, settings)),
+        ("Grammar and spelling",
+         capped(by_kind("grammar", "spelling", "other"), "writing_grammar_cap")),
+        ("Word choice, usage and meaning",
+         capped(by_kind(*review.KINDS), "writing_meaning_cap")),
         ("Required words misspelled", len(misspelled) * settings["writing_misspelled_target"]),
         ("Required words unused", len(unused) * settings["writing_unused_target"]),
         ("Length out of range", 0 if length_ok else settings["writing_length"]),
