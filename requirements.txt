@@ -4,3 +4,8 @@ sqlalchemy>=2.0
 requests>=2.31
 deep-translator>=1.11
 gTTS>=2.5
+
+# Only needed for the backend you actually use (see "Using it on several
+# machines" in the README). A local vocab.db needs neither.
+sqlalchemy-libsql>=0.2      # Turso / libSQL
+psycopg[binary]>=3.2        # Postgres

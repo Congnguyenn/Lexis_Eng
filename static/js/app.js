@@ -45,7 +45,7 @@ $$('.tab').forEach((tab) => {
     if (view === 'quiz' || view === 'study') refreshStats();
     if (view === 'write') loadWritingHistory();
     if (view === 'progress') loadProgress();
-    if (view === 'settings') loadSettings();
+    if (view === 'settings') { loadSettings(); loadSync(); }
   };
 });
 const goto = (view) => $(`.tab[data-view="${view}"]`).click();
@@ -297,6 +297,7 @@ async function refreshStats() {
       <div class="stat"><span class="n">${s.average_score}</span><span class="k">Average score</span></div>
       <div class="stat"><span class="n">${s.added_this_week}</span><span class="k">Added this week</span></div>
       <div class="stat"><span class="n">${s.due_for_review}</span><span class="k">Due for review</span></div>`;
+    paintPicked(s.starred || 0);
     return s;
   } catch { return null; }
 }
@@ -381,6 +382,7 @@ $('#study-start').onclick = async () => {
       body: JSON.stringify({
         mode: $('#study-mode .is-active').dataset.mode,
         value: Number($('#study-value').value),
+        starred: $('#study-starred').checked,
       }),
     });
     if (data.notice) toast(data.notice);
@@ -690,6 +692,51 @@ function scoreCell(score) {
 
 const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('en-GB') : '—');
 
+/* ------------------------------ the picked study list ------------------------------ */
+/* Study normally chooses for the learner, weakest-first across the whole
+   collection. Starring a word is the learner saying "these, next" - an exam
+   list, the words they met at work this morning - and the Study screen offers
+   to run on exactly that set instead. */
+let dbPickedOnly = false;
+
+const starButton = (word) => `<button class="star${word.starred ? ' on' : ''}"
+  data-star="${word.id}" aria-pressed="${Boolean(word.starred)}"
+  title="${word.starred ? 'Remove from the study list' : 'Add to the study list'}"
+  >${word.starred ? '★' : '☆'}</button>`;
+
+/* Called from refreshStats, so the count on the Study screen and the one on
+   the Words screen can never disagree: both are drawn from the same reply. */
+function paintPicked(count) {
+  const box = $('#study-starred');
+  $('#study-starred-count').textContent = count;
+  box.disabled = count === 0;
+  if (!count) box.checked = false;
+  $('#db-picked-bar').classList.toggle('hidden', count === 0);
+  $('#db-picked-count').textContent = `${count} word${count === 1 ? '' : 's'} picked for study`;
+}
+
+$('#db-picked-only').onclick = (event) => {
+  dbPickedOnly = !dbPickedOnly;
+  event.currentTarget.classList.toggle('is-active', dbPickedOnly);
+  event.currentTarget.setAttribute('aria-pressed', String(dbPickedOnly));
+  loadDatabase();
+};
+
+$('#db-picked-study').onclick = () => {
+  $('#study-starred').checked = true;
+  goto('study');
+  $('#study-start').click();
+};
+
+$('#db-picked-clear').onclick = async () => {
+  if (!confirm('Empty the picked study list? The words themselves stay in the collection.')) return;
+  try {
+    const { cleared } = await api('/api/words/star/clear', { method: 'POST' });
+    toast(`Removed ${cleared} word${cleared === 1 ? '' : 's'} from the study list.`);
+    loadDatabase();
+  } catch (err) { toast(err.message, 'err'); }
+};
+
 async function loadDatabase() {
   refreshStats();
   const q = $('#db-search').value.trim();
@@ -699,8 +746,11 @@ async function loadDatabase() {
   } catch (err) { toast(err.message, 'err'); return; }
 
   rows.forEach((w) => WORDS.set(w.id, w));
+  if (dbPickedOnly) rows = rows.filter((w) => w.starred);
+
   $('#db-body').innerHTML = rows.length ? rows.map((w) => `
     <tr>
+      <td>${starButton(w)}</td>
       <td><button class="link" data-detail="${w.id}">${esc(w.word)}</button> ${speaker(w.word)}
         ${w.vn_word ? `<div class="muted small">${esc(w.vn_word)}</div>` : ''}</td>
       <td class="muted">${esc(w.part_of_speech) || '—'}</td>
@@ -714,7 +764,9 @@ async function loadDatabase() {
         <button class="btn tiny ghost" data-reset="${w.id}" data-word="${esc(w.word)}">Reset</button>
         <button class="btn tiny danger" data-remove="${w.id}" data-word="${esc(w.word)}">Delete</button>
       </td>
-    </tr>`).join('') : `<tr><td colspan="7" class="muted">No words match.</td></tr>`;
+    </tr>`).join('') : `<tr><td colspan="8" class="muted">${
+      dbPickedOnly ? 'No words picked yet — clear the filter and star the ones you want.'
+                   : 'No words match.'}</td></tr>`;
 }
 
 $('#db-search').oninput = () => { clearTimeout(window._dbTimer); window._dbTimer = setTimeout(loadDatabase, 250); };
@@ -731,6 +783,25 @@ document.addEventListener('click', async (event) => {
   const remove = event.target.closest('[data-remove]');
   const detail = event.target.closest('[data-detail]');
   const reset = event.target.closest('[data-reset]');
+  const star = event.target.closest('[data-star]');
+
+  if (star) {
+    star.disabled = true;
+    try {
+      const word = await api(`/api/words/${star.dataset.star}/star`, { method: 'POST' });
+      WORDS.set(word.id, word);
+      toast(word.starred ? `“${word.word}” added to the study list.`
+                         : `“${word.word}” removed from the study list.`);
+      // Repaint rather than patch the button: the filtered view has to drop
+      // the row that no longer belongs in it.
+      if (dbPickedOnly) loadDatabase();
+      else { star.outerHTML = starButton(word); refreshStats(); }
+    } catch (err) {
+      toast(err.message, 'err');
+      star.disabled = false;
+    }
+    return;
+  }
 
   if (reset) {
     if (!confirm(`Reset the score of “${reset.dataset.word}” to 0?`)) return;
@@ -1195,6 +1266,79 @@ async function loadProgress() {
     </div>`;
   wireTrendHover();
 }
+
+/* ============================== SYNC ============================== */
+const BACKEND_LABEL = {
+  local: 'This machine only',
+  server: 'Shared server',
+  turso: 'Turso (local replica + server)',
+};
+
+function ago(iso) {
+  if (!iso) return 'never';
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) return 'just now';
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
+  return `${Math.floor(seconds / 86400)} d ago`;
+}
+
+function renderSync(status) {
+  // Two independent truths: can I study right now, and is the server there.
+  // An embedded replica can answer yes to the first and no to the second.
+  const local = status.local_ok
+    ? (status.read_only
+        ? ['warn', 'Read-only — started while offline']
+        : ['ok', `Ready${status.latency_ms === null ? '' : ` (${status.latency_ms} ms)`}`])
+    : ['bad', 'Cannot read the collection'];
+
+  const remote = !status.syncable
+    ? null
+    : status.remote_ok === true ? ['ok', 'Reachable']
+    : status.remote_ok === false ? ['bad', 'Unreachable']
+    : ['warn', 'Not contacted yet'];
+
+  const rows = [
+    ['Source', `${esc(BACKEND_LABEL[status.backend] || status.backend)}<br><span class="muted small">${esc(status.target)}</span>`],
+    ['This machine', `<span class="sync-dot ${local[0]}"></span>${esc(local[1])}`],
+  ];
+  if (remote) rows.push(['Server', `<span class="sync-dot ${remote[0]}"></span>${esc(remote[1])}`]);
+  if (status.counts) rows.push(['Holding', `${status.counts.words} words · ${status.counts.writing_sessions} writing sessions`]);
+  if (status.syncable) rows.push(['Last sync', esc(ago(status.last_sync))]);
+  rows.push(['Last backup', status.last_snapshot
+    ? `${esc(ago(status.last_snapshot.at))} <span class="muted small">· ${esc(status.last_snapshot.file)} (${status.snapshot_count} kept)</span>`
+    : 'never']);
+  if (status.error) rows.push(['Last error', `<span class="muted small">${esc(status.error)}</span>`]);
+
+  $('#sync-body').innerHTML = rows
+    .map(([k, v]) => `<div class="sync-row"><span class="k">${esc(k)}</span><span class="v">${v}</span></div>`)
+    .join('');
+
+  $('#sync-now').disabled = !status.syncable;
+  $('#sync-now').title = status.syncable ? '' : 'This source has nothing to pull.';
+}
+
+async function loadSync() {
+  try { renderSync(await api('/api/sync/status')); }
+  catch (err) { $('#sync-body').innerHTML = `<p class="muted small">${esc(err.message)}</p>`; }
+}
+
+async function runSync(body, okMessage) {
+  const button = $('#sync-now'), previous = button.textContent;
+  button.disabled = true; button.textContent = 'Working…';
+  try {
+    const result = await api('/api/sync', { method: 'POST', body: JSON.stringify(body) });
+    if (result.pull && !result.pull.synced) toast(result.pull.reason, 'err');
+    else toast(okMessage);
+    renderSync(result.status);
+    if (result.pull && result.pull.synced) refreshStats();
+  } catch (err) { toast(err.message, 'err'); }
+  finally { button.disabled = false; button.textContent = previous; }
+}
+
+$('#sync-now').onclick = () => runSync({}, 'Synced and backed up.');
+$('#sync-snapshot').onclick = () => runSync({ snapshot_only: true }, 'Backup written.');
+$('#sync-refresh').onclick = loadSync;
 
 /* ============================== SETTINGS ============================== */
 async function loadSettings() {

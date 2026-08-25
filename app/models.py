@@ -1,7 +1,7 @@
 """SQLAlchemy models."""
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Column, DateTime, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Column, DateTime, Integer, String, Text
 
 from .db import Base
 
@@ -35,6 +35,13 @@ class Word(Base):
     # without hitting the network again.
     example_pool = Column(JSON, default=list)
 
+    # Hand-picked for study. The selection algorithm serves the collection as a
+    # whole; this is the learner overruling it for words they know they need
+    # next - an exam list, a word met at work this morning. It is a flag on the
+    # word rather than a browser-side list so it survives a restart and reaches
+    # the other machines through the same sync as everything else.
+    starred = Column(Boolean, default=False)
+
     score = Column(Integer, default=0)   # overridden by the new_word_score setting
     times_seen = Column(Integer, default=0)
     times_correct = Column(Integer, default=0)
@@ -57,6 +64,7 @@ class Word(Base):
             "antonyms_en": self.antonyms_en or [],
             "antonyms_vn": self.antonyms_vn or [],
             "other_forms": self.other_forms or [],
+            "starred": bool(self.starred),
             "score": self.score if self.score is not None else 0,
             "times_seen": self.times_seen or 0,
             "times_correct": self.times_correct or 0,

@@ -25,6 +25,109 @@ The first run creates `vocab.db` and `audio_cache/`.
 
 ---
 
+## Using it on several machines
+
+`vocab.db` is in `.gitignore` and must stay there. It is a binary file, so Git
+cannot merge two versions of it: studying on a laptop and on a desktop would
+produce a conflict whose only resolutions are "keep mine" and "keep theirs",
+each of which throws away a day of work. `audio_cache/` is ignored for a
+different reason - it is regenerated on demand and costs nothing to lose.
+
+The fix is to stop keeping copies. `VOCAB_DATABASE_URL` points the app at a
+database every machine reaches; unset, the app is unchanged, a self-contained
+local file.
+
+```bash
+export VOCAB_DATABASE_URL="libsql://<db>-<org>.turso.io"   # Turso
+export VOCAB_AUTH_TOKEN="<token>"
+
+export VOCAB_DATABASE_URL="postgresql+psycopg://user:pass@host/db"   # or Postgres
+```
+
+### Setting up Turso
+
+Turso runs libSQL, which is SQLite, so the app keeps an **embedded replica**: a
+real SQLite file on this machine that libSQL syncs with the server. Reads never
+wait on the network, and the collection survives losing it.
+
+```bash
+brew install tursodatabase/tap/turso
+turso auth signup                    # or: turso auth login
+turso db create lexis
+
+turso db show lexis --url            # -> libsql://lexis-<org>.turso.io
+turso db tokens create lexis         # -> the auth token
+```
+
+Put both in your shell profile (`~/.zshrc`), on every machine:
+
+```bash
+export VOCAB_DATABASE_URL="libsql://lexis-<org>.turso.io"
+export VOCAB_AUTH_TOKEN="<token>"
+```
+
+Then, **once**, from the machine holding the good copy - with the app stopped,
+so that the last minutes of studying are included:
+
+```bash
+python migrate.py                    # vocab.db -> Turso
+```
+
+Every other machine needs the two variables and nothing else: no `vocab.db`, no
+migration. `migrate.py` only reads its source and replaces its target, so it is
+safe to re-run, and it moves a collection back out again just as well:
+
+```bash
+python migrate.py <source-url> <target-url>
+```
+
+Each machine still needs the `claude` CLI installed and logged in, or the
+writing screen reports the model as unavailable. That is unrelated to where the
+data lives.
+
+### What syncing does and does not do
+
+Settings -> **Sync** shows which database this machine talks to, whether the
+server is reachable, and how fresh the local copy is.
+
+* **On startup** the app pulls the other machines' work down, then writes a JSON
+  snapshot. Opening the app on a second machine is enough; nothing to press.
+* **Sync now** pulls again, for when another machine added words while this one
+  sat open. Writes never need it: they go to the server as they happen.
+* **Offline the app still opens, read-only.** Studying writes scores, and a
+  score written into the local replica while the server is unreachable would
+  never reach it - libSQL forwards writes over the network and its Python SDK
+  has no offline queue. That work would sit on one machine forever while every
+  other machine drifted away from it. Refusing the write is worse than useless;
+  losing it silently is worse than refusing. Reconnect and restart to sync.
+
+On Postgres, or on a plain local file, **Sync now** is disabled: there is one
+database and nothing to pull.
+
+### Backups
+
+The collection is the one thing here that cannot be regenerated. Every startup
+and every sync writes it to `backups/` as JSON - readable, diffable, tied to no
+provider - keeping the ten most recent. **Back up only** writes one on demand,
+and works offline.
+
+```bash
+curl -OJ http://127.0.0.1:8000/api/backup      # -> lexis-backup-<date>.json
+```
+
+Restoring replaces every table the file carries, which is why it insists on
+being told so:
+
+```bash
+python -c "import json,sys;d=json.load(open(sys.argv[1]));d['confirm']='replace';print(json.dumps(d))" \
+  backups/lexis-20260824-081200.json \
+  | curl -X POST http://127.0.0.1:8000/api/restore -H 'Content-Type: application/json' --data-binary @-
+```
+
+Word ids are preserved, because `writing_sessions.target_words` refers to them.
+
+---
+
 ## Security
 
 This app is localhost-only, and that is enforced in code rather than left to
@@ -80,6 +183,12 @@ Every English string has a 🔊 button with **US** / **UK** options.
 ### Study
 Pick a count or a share of the collection. 20 is the suggested count, not a floor —
 a shorter focused set is a valid choice.
+
+**Only the words I picked** runs the session on the words starred in the Words screen
+instead of the whole collection, for when you already know what you need next — an exam
+list, the words you met at work this morning. The sizing still applies, so a picked list
+shorter than the requested count simply becomes the whole session. The checkbox stays
+disabled while nothing is starred.
 
 Each card shows the whole word: phonetics, part of speech, meanings, examples, synonyms,
 antonyms, other forms, audio. New cards are **read aloud automatically** — the word, its
@@ -170,6 +279,12 @@ Sortable table, search by word or part of speech, and per-row actions: new examp
 (fill in anything the lookup missed), **reset** the score to 0, delete. Score shows as a
 number and a colour bar.
 
+The **★** in the first column adds a word to the picked study list, which Study can then
+run on its own. **Picked only** filters the table down to that list; **Study these →**
+starts the session; **Clear list** empties it without touching the words. The star is a
+column on the word, not a browser-side list, so it survives a restart and reaches your
+other machines through the same sync as everything else.
+
 ### Progress
 Average word score, answer accuracy, and how the collection is distributed across score
 bands, plus the share at 50+, 80+ and 100. The writing trend charts every saved essay.
@@ -185,6 +300,7 @@ effect on the next answer. **Restore defaults** puts everything back.
 
 ```
 main.py                    # entry point: python main.py | uvicorn main:app
+migrate.py                 # copy the collection between two databases
 app/
   api.py                   # REST endpoints, localhost guard, static hosting
   db.py                    # engine, session, schema creation and additive migrations
@@ -203,9 +319,13 @@ app/
     review.py              # model review: word choice, usage, meaning
     writing.py             # exercise construction and marking
     config.py              # the settings table and its defaults
+    backup.py              # whole-collection export/import as one JSON file
+    sync.py                # replica pull, startup snapshot, status for the panel
 static/                    # index.html + css + js, no build step
 audio_cache/               # generated mp3s
 vocab.db                   # SQLite, created on first run
+vocab-replica.db           # embedded replica, only when using Turso
+backups/                   # rotating JSON snapshots
 ```
 
 ---

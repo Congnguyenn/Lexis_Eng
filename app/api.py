@@ -11,14 +11,17 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from .db import SessionLocal, get_db, init_db
 from .models import Word, WritingSession, utcnow
+from .services import backup as backup_service
 from .services import enrich as enrich_service
 from .services import config as config_service
 from .services import grammar, llm
 from .services import quiz as quiz_service
+from .services import sync as sync_service
 from .services import writing as writing_service
 from .services import translate, tts
 
@@ -30,6 +33,9 @@ STATIC_DIR = BASE_DIR / "static"
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    # Pull the other machines' work down before the first screen renders, and
+    # keep a JSON copy of what landed. Neither may stop the app from starting.
+    await asyncio.to_thread(sync_service.on_startup)
     yield
 
 
@@ -68,7 +74,29 @@ async def local_only(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
+    # Neither FileResponse nor StaticFiles sends Cache-Control, so a browser is
+    # free to guess how long the page and its script stay fresh (RFC 9111 heuristic
+    # freshness). It guesses badly here: editing the app then reloading showed the
+    # previous version. "no-cache" still allows a 304, so revalidation costs one
+    # round trip to a server on this same machine.
+    response.headers["Cache-Control"] = "no-cache"
     return response
+
+
+@app.exception_handler(OperationalError)
+async def readonly_guard(_: Request, error: OperationalError) -> JSONResponse:
+    """Offline means read-only, and the learner deserves to be told why.
+
+    make_engine falls back to a read-only replica when the primary is
+    unreachable, so every write raises here instead of being silently lost.
+    """
+    if "readonly database" in str(error.orig):
+        return JSONResponse(
+            {"detail": "Đang offline: chỉ xem được, chưa ghi được. "
+                       "Kết nối mạng rồi khởi động lại app để đồng bộ."},
+            status_code=503,
+        )
+    raise error
 
 
 @app.get("/", include_in_schema=False)
@@ -118,6 +146,7 @@ def stats(db: Session = Depends(get_db)) -> dict:
         "added_this_week": db.query(func.count(Word.id)).filter(Word.date_added >= week_ago).scalar()
         or 0,
         "due_for_review": db.query(func.count(Word.id)).filter(Word.score < 30).scalar() or 0,
+        "starred": db.query(func.count(Word.id)).filter(Word.starred.is_(True)).scalar() or 0,
     }
 
 
@@ -258,6 +287,35 @@ def reset_word_score(word_id: int, db: Session = Depends(get_db)) -> dict:
     return row.to_dict()
 
 
+@app.post("/api/words/star/clear")
+def clear_starred(db: Session = Depends(get_db)) -> dict:
+    """Empty the picked list in one call.
+
+    A picked list is meant to be worked through and then thrown away, so the
+    alternative - unstarring a dozen words one row at a time - would be enough
+    friction to stop the learner using the feature a second time.
+    """
+    cleared = db.query(Word).filter(Word.starred.is_(True)).update({Word.starred: False})
+    db.commit()
+    return {"cleared": cleared}
+
+
+@app.post("/api/words/{word_id}/star")
+def star_word(word_id: int, payload: dict = Body(default={}), db: Session = Depends(get_db)) -> dict:
+    """Put one word on the hand-picked study list, or take it off.
+
+    Sending no body toggles, which is what the star button in the word list
+    wants; sending {"starred": true|false} sets it outright, which is what a
+    bulk action wants. Both return the row, so the caller repaints from truth
+    rather than from what it assumed it just did.
+    """
+    row = _require(db, word_id)
+    row.starred = bool(payload.get("starred", not row.starred))
+    db.commit()
+    db.refresh(row)
+    return row.to_dict()
+
+
 @app.post("/api/words/{word_id}/examples")
 async def another_example(word_id: int) -> dict:
     """Replace both examples with sentences the user has not seen yet."""
@@ -372,6 +430,54 @@ def write_settings(payload: dict = Body(...)) -> dict:
 def reset_settings() -> dict:
     config_service.update(config_service.DEFAULTS)
     return {"groups": config_service.describe(), "values": config_service.all_settings()}
+
+
+# --------------------------------------------------------------------------
+# Backup / restore
+# --------------------------------------------------------------------------
+@app.get("/api/backup")
+def download_backup(db: Session = Depends(get_db)) -> JSONResponse:
+    """The whole collection as one JSON file, safe to commit or copy anywhere."""
+    stamp = utcnow().strftime("%Y%m%d-%H%M%S")
+    return JSONResponse(
+        backup_service.export_all(db),
+        headers={"Content-Disposition": f'attachment; filename="lexis-backup-{stamp}.json"'},
+    )
+
+
+@app.get("/api/sync/status")
+def sync_status() -> dict:
+    """Which database this machine talks to, whether it answers, how fresh."""
+    return sync_service.describe()
+
+
+@app.post("/api/sync")
+def sync_now(payload: dict = Body(default={})) -> dict:
+    """Pull newer writes, then snapshot. Either half may be asked for alone."""
+    result = {"pull": None, "snapshot": None}
+    if payload.get("snapshot_only") is not True:
+        result["pull"] = sync_service.pull()
+    if payload.get("pull_only") is not True:
+        try:
+            result["snapshot"] = sync_service.snapshot()
+        except Exception as error:  # noqa: BLE001
+            raise HTTPException(500, f"Không ghi được bản sao lưu: {error}") from error
+    result["status"] = sync_service.describe()
+    return result
+
+
+@app.post("/api/restore")
+def upload_backup(payload: dict = Body(...), db: Session = Depends(get_db)) -> dict:
+    """Overwrite the collection with a backup. Destructive, hence the confirm."""
+    if payload.get("confirm") != "replace":
+        raise HTTPException(
+            400, "Thao tác này xoá toàn bộ dữ liệu hiện có; gửi kèm confirm=\"replace\"."
+        )
+    try:
+        counts = backup_service.import_all(db, payload)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    return {"restored": counts}
 
 
 # --------------------------------------------------------------------------
@@ -659,15 +765,28 @@ def writing_history(db: Session = Depends(get_db)) -> dict:
 @app.post("/api/study/start")
 def study_start(payload: dict = Body(...), db: Session = Depends(get_db)) -> dict:
     """A study set uses the same sizing and the same 90/10 mastery split as a
-    quiz, but hands back whole word cards ordered weakest-first."""
-    corpus = db.query(Word).all()
+    quiz, but hands back whole word cards ordered weakest-first.
+
+    With `starred`, the pool is narrowed to the words the learner picked by
+    hand. Everything downstream is unchanged: the sizing still applies, so a
+    picked list shorter than the requested size simply becomes the whole
+    session, and the weakest of the picked words still come first.
+    """
+    picked = bool(payload.get("starred"))
+    query = db.query(Word).filter(Word.starred.is_(True)) if picked else db.query(Word)
+    corpus = query.all()
     if not corpus:
-        raise HTTPException(status_code=400, detail="Kho từ đang trống — hãy thêm từ trước.")
+        raise HTTPException(
+            status_code=400,
+            detail="Chưa có từ nào được ghim — mở tab Words và bấm ☆ ở những từ bạn muốn học."
+            if picked else "Kho từ đang trống — hãy thêm từ trước.",
+        )
 
     size, notice = quiz_service.resolve_study_size(
         len(corpus),
         payload.get("mode", "count"),
         float(_as_int(payload.get("value"), quiz_service.MIN_COUNT)),
+        pool="picked list" if picked else "collection",
     )
     selected = quiz_service.pick_words(corpus, size)
     selected.sort(key=lambda w: ((w.score if w.score is not None else 50), w.times_seen or 0))

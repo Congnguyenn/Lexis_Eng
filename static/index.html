@@ -63,6 +63,8 @@
           <input type="number" id="study-value" value="20" min="1" />
           <span class="muted small" id="study-hint">Suggested: 20 words. Lower is fine.</span>
         </div>
+        <label class="check"><input type="checkbox" id="study-starred" disabled />
+          Only the words I picked (<b id="study-starred-count">0</b>)</label>
         <label class="check"><input type="checkbox" id="study-autoplay" checked />
           Read each new card aloud (word, meaning, examples)</label>
         <button class="btn primary" id="study-start">Start</button>
@@ -185,12 +187,21 @@
       <div class="panel">
         <div class="row between wrap">
           <input type="search" id="db-search" placeholder="Search word or part of speech…" />
-          <button class="btn ghost" id="db-add-jump">+ Add words</button>
+          <div class="row wrap">
+            <button class="btn ghost" id="db-picked-only" aria-pressed="false">★ Picked only</button>
+            <button class="btn ghost" id="db-add-jump">+ Add words</button>
+          </div>
+        </div>
+        <div class="row wrap hidden" id="db-picked-bar">
+          <span class="muted small" id="db-picked-count"></span>
+          <button class="btn tiny primary" id="db-picked-study">Study these →</button>
+          <button class="btn tiny ghost" id="db-picked-clear">Clear list</button>
         </div>
         <div class="table-wrap">
           <table id="db-table">
             <thead>
               <tr>
+                <th class="star-col" title="Words picked for study">★</th>
                 <th data-sort="word">Word</th>
                 <th data-sort="part_of_speech">Type</th>
                 <th data-sort="score">Score</th>
@@ -213,6 +224,17 @@
 
     <!-- ============================== SETTINGS ============================== -->
     <section class="view" id="view-settings">
+      <div class="panel">
+        <h2>Sync</h2>
+        <p class="muted">Where this machine keeps its words, and how fresh they are.</p>
+        <div id="sync-body" class="sync-body"><p class="muted small">Checking…</p></div>
+        <div class="row wrap">
+          <button class="btn primary" id="sync-now">Sync now</button>
+          <button class="btn ghost" id="sync-snapshot">Back up only</button>
+          <button class="btn ghost" id="sync-refresh">Re-check</button>
+        </div>
+      </div>
+
       <div class="panel">
         <h2>Scoring settings</h2>
         <p class="muted">Every number that moves a score. Changes apply to the next answer.</p>

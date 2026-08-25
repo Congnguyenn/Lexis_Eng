@@ -93,15 +93,20 @@ def split_by_mastery(words: list) -> tuple[list, list]:
     return low, high
 
 
-def resolve_study_size(total: int, mode: str, value: float) -> tuple[int, str | None]:
+def resolve_study_size(
+    total: int, mode: str, value: float, pool: str = "collection"
+) -> tuple[int, str | None]:
     """Study sizing without the quiz floor.
 
     A study session is reading, not testing, so a short focused set is a valid
     choice: the 20-word figure is the default in the UI, not a hard minimum.
+
+    `pool` names what was too small, because a session run on the learner's
+    hand-picked list must not report the whole collection as short of words.
     """
     size = max(1, round(total * value / 100)) if mode == "percent" else max(1, int(value))
     if size > total:
-        return total, f"Only {total} words in the collection — using all of them."
+        return total, f"Only {total} word{'' if total == 1 else 's'} in the {pool} — using all of them."
     return size, None
 
 
