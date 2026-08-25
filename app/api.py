@@ -36,7 +36,19 @@ async def lifespan(_: FastAPI):
     # Pull the other machines' work down before the first screen renders, and
     # keep a JSON copy of what landed. Neither may stop the app from starting.
     await asyncio.to_thread(sync_service.on_startup)
-    yield
+
+    # Then keep pulling for as long as the app runs. Writes already travel to
+    # the primary as they happen, so this timer is what makes the pair of them
+    # a continuous two-way sync rather than a once-per-startup one.
+    keeper = (
+        asyncio.create_task(sync_service.keep_current())
+        if sync_service.is_replica() else None
+    )
+    try:
+        yield
+    finally:
+        if keeper:
+            keeper.cancel()
 
 
 app = FastAPI(title="Vocabulary Trainer", version="1.0", lifespan=lifespan)
@@ -93,7 +105,7 @@ async def readonly_guard(_: Request, error: OperationalError) -> JSONResponse:
     if "readonly database" in str(error.orig):
         return JSONResponse(
             {"detail": "Đang offline: chỉ xem được, chưa ghi được. "
-                       "Kết nối mạng rồi khởi động lại app để đồng bộ."},
+                       "App tự kết nối lại khi có mạng — không cần khởi động lại."},
             status_code=503,
         )
     raise error

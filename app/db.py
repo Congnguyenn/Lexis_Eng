@@ -9,6 +9,31 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = BASE_DIR / "vocab.db"
 REPLICA_PATH = BASE_DIR / "vocab-replica.db"
 
+
+def _load_env_file(path: Path = BASE_DIR / ".env") -> None:
+    """Read KEY=value lines into the environment, without overriding a real one.
+
+    An exported shell variable lives only in the terminal that exported it, so
+    starting the app from a fresh tab silently fell back to the local file and
+    every write went somewhere the other machines would never see. Config that
+    belongs to the project should sit in the project.
+
+    Deliberately not python-dotenv: this needs eight lines and no dependency.
+    Anything already exported wins, which keeps `VOCAB_DATABASE_URL=... python
+    main.py` working as a one-off override.
+    """
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip().removeprefix("export ").strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+
+_load_env_file()
+
 # A local SQLite file cannot be shared between machines: it is binary, so Git
 # cannot merge it, and file-sync tools risk corrupting it mid-write. Pointing
 # VOCAB_DATABASE_URL at a server removes the problem instead of managing it -
@@ -20,6 +45,17 @@ AUTH_TOKEN = os.environ.get("VOCAB_AUTH_TOKEN", "")
 # Turso hands out libsql:// URLs; http(s):// is the same protocol unencrypted,
 # which is what a libsql-server on the local network speaks.
 REMOTE_SCHEMES = ("libsql://", "http://", "https://")
+
+# A .env copied from the template but never filled in still parses, so the
+# angle brackets travel all the way into libSQL's Rust URI parser, which panics
+# with "InvalidUriChar" and a forty-line traceback. Catch it here, where the
+# cause is still obvious and can be named.
+if any(c in DATABASE_URL for c in "<>") or any(c in AUTH_TOKEN for c in "<>"):
+    raise SystemExit(
+        "File .env vẫn còn giá trị mẫu (<...>). Hãy điền URL và token Turso thật:\n"
+        "  turso db show <database> --url\n"
+        "  turso db tokens create <database>"
+    )
 
 # Set when the app had to open the replica read-only because the primary
 # could not be reached at startup. Read by the sync panel.
@@ -78,9 +114,14 @@ def make_engine(url: str, auth_token: str = "", replica_path: Path | None = None
     return create_engine(url, pool_pre_ping=True)
 
 
-def is_replica(url: str = DATABASE_URL) -> bool:
-    """Whether `url` runs in embedded-replica mode, the only syncable one."""
-    return url.startswith(REMOTE_SCHEMES)
+def is_replica(url: str | None = None) -> bool:
+    """Whether `url` runs in embedded-replica mode, the only syncable one.
+
+    Read from the module global when not given, rather than defaulting to it in
+    the signature: a default is bound once at import and would keep answering
+    for the URL the app started with.
+    """
+    return (url if url is not None else DATABASE_URL).startswith(REMOTE_SCHEMES)
 
 
 def sync_replica(target=None) -> bool:
@@ -110,6 +151,34 @@ class Base(DeclarativeBase):
     pass
 
 
+def reconnect() -> bool:
+    """Try to rejoin the primary, replacing the read-only engine on success.
+
+    A laptop opened on a train starts offline and, until now, stayed read-only
+    until the app was restarted - the learner had to notice the connection had
+    returned and act on it. Rebinding the sessionmaker instead means every
+    session opened afterwards writes through to the server. Sessions already in
+    flight keep the old engine, which is correct: they are read-only requests.
+
+    Returns False when there is nothing to do or the primary is still away.
+    """
+    global engine, OFFLINE_READONLY
+
+    if not is_replica() or not OFFLINE_READONLY:
+        return False
+
+    previous = engine
+    rebuilt = make_engine(DATABASE_URL)
+    if OFFLINE_READONLY:  # make_engine set it again: the primary is still gone
+        rebuilt.dispose()
+        return False
+
+    engine = rebuilt
+    SessionLocal.configure(bind=engine)
+    previous.dispose()
+    return True
+
+
 def get_db():
     """FastAPI dependency yielding a scoped session."""
     db = SessionLocal()
@@ -124,23 +193,30 @@ def init_db() -> None:
     from .services import config  # noqa: F401  (registers the settings table)
 
     Base.metadata.create_all(engine)
-    _add_missing_columns()
+    add_missing_columns()
 
 
-def _add_missing_columns() -> None:
-    """Additive migration so an existing vocab.db keeps its rows.
+def add_missing_columns(target=None) -> None:
+    """Additive migration so an existing collection keeps its rows.
 
     SQLAlchemy's create_all only creates missing tables, never missing columns.
+
+    `target` is the engine to migrate, defaulting to the app's own. migrate.py
+    passes the destination explicitly: copying into a database whose `words`
+    table predates a column would otherwise fail on the first insert, which is
+    exactly the case when the copy is what adds that column.
     """
     from sqlalchemy import inspect, text
+
+    target = target or engine
 
     wanted = {
         "words": {"vn_word": "TEXT DEFAULT \'\'", "starred": "BOOLEAN DEFAULT FALSE"},
         "writing_sessions": {"dismissed": "TEXT DEFAULT \'[]\'"},
     }
-    inspector = inspect(engine)
+    inspector = inspect(target)
 
-    with engine.begin() as connection:
+    with target.begin() as connection:
         for table, columns in wanted.items():
             existing = {column["name"] for column in inspector.get_columns(table)}
             for name, ddl in columns.items():

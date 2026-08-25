@@ -44,6 +44,20 @@ export VOCAB_AUTH_TOKEN="<token>"
 export VOCAB_DATABASE_URL="postgresql+psycopg://user:pass@host/db"   # or Postgres
 ```
 
+An exported variable lives only in the terminal that exported it, so starting
+the app from a fresh tab quietly falls back to the local file and every word
+added there stays on that one machine. Put the settings in a **`.env` file next
+to `main.py`** instead — the app reads it at startup, it is gitignored, and it
+cannot be forgotten. `.env.example` is the template:
+
+```bash
+cp .env.example .env      # then fill in the URL and token
+```
+
+Anything already exported still wins, so `VOCAB_DATABASE_URL=... python main.py`
+remains a valid one-off override. `/api/sync/status`, shown on the Settings
+screen, always names the database actually in use — check it there if in doubt.
+
 ### Setting up Turso
 
 Turso runs libSQL, which is SQLite, so the app keeps an **embedded replica**: a
@@ -90,16 +104,26 @@ data lives.
 Settings -> **Sync** shows which database this machine talks to, whether the
 server is reachable, and how fresh the local copy is.
 
+* **Writes are already continuous.** libSQL sends every insert, edit and score
+  to the primary as it happens. Only the other direction has to be asked for,
+  which is what the rest of this list is about.
 * **On startup** the app pulls the other machines' work down, then writes a JSON
   snapshot. Opening the app on a second machine is enough; nothing to press.
-* **Sync now** pulls again, for when another machine added words while this one
-  sat open. Writes never need it: they go to the server as they happen.
+* **Then every 60 seconds**, for as long as the app runs, it pulls again. A word
+  added on the desktop shows up on the laptop within the minute without either
+  being restarted. `VOCAB_SYNC_SECONDS` changes the interval; the Sync panel
+  states the one in force.
+* **Sync now** pulls immediately, for when a minute is too long to wait.
 * **Offline the app still opens, read-only.** Studying writes scores, and a
   score written into the local replica while the server is unreachable would
   never reach it - libSQL forwards writes over the network and its Python SDK
   has no offline queue. That work would sit on one machine forever while every
   other machine drifted away from it. Refusing the write is worse than useless;
-  losing it silently is worse than refusing. Reconnect and restart to sync.
+  losing it silently is worse than refusing.
+
+  It clears itself: the same timer retries the primary, and the first attempt
+  that succeeds rebuilds the engine and rebinds the session factory, so writes
+  start reaching the server again mid-session. No restart, no button.
 
 On Postgres, or on a plain local file, **Sync now** is disabled: there is one
 database and nothing to pull.

@@ -5,3 +5,4 @@ vocab.db
 audio_cache/
 backups/
 vocab-replica.db*
+.env

@@ -12,7 +12,7 @@ import sys
 from sqlalchemy.orm import sessionmaker
 
 from app import models  # noqa: F401  (register mappers before create_all)
-from app.db import DB_PATH, Base, make_engine
+from app.db import DB_PATH, Base, add_missing_columns, make_engine
 from app.services import backup
 from app.services import config  # noqa: F401  (registers the settings table)
 
@@ -35,6 +35,7 @@ def main() -> int:
         payload = backup.export_all(source)
 
     Base.metadata.create_all(target_engine)
+    add_missing_columns(target_engine)  # a pre-existing table needs the newer columns
     with sessionmaker(bind=target_engine)() as target:
         counts = backup.import_all(target, payload)
 

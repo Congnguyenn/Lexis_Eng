@@ -1288,7 +1288,8 @@ function renderSync(status) {
   // An embedded replica can answer yes to the first and no to the second.
   const local = status.local_ok
     ? (status.read_only
-        ? ['warn', 'Read-only — started while offline']
+        ? ['warn', `Read-only — started while offline, retrying${
+            status.auto_sync_seconds ? ` every ${status.auto_sync_seconds}s` : ''}`]
         : ['ok', `Ready${status.latency_ms === null ? '' : ` (${status.latency_ms} ms)`}`])
     : ['bad', 'Cannot read the collection'];
 
@@ -1304,7 +1305,8 @@ function renderSync(status) {
   ];
   if (remote) rows.push(['Server', `<span class="sync-dot ${remote[0]}"></span>${esc(remote[1])}`]);
   if (status.counts) rows.push(['Holding', `${status.counts.words} words · ${status.counts.writing_sessions} writing sessions`]);
-  if (status.syncable) rows.push(['Last sync', esc(ago(status.last_sync))]);
+  if (status.syncable) rows.push(['Last sync', `${esc(ago(status.last_sync))}${
+    status.auto_sync_seconds ? ` <span class="muted small">· automatic every ${status.auto_sync_seconds}s</span>` : ''}`]);
   rows.push(['Last backup', status.last_snapshot
     ? `${esc(ago(status.last_snapshot.at))} <span class="muted small">· ${esc(status.last_snapshot.file)} (${status.snapshot_count} kept)</span>`
     : 'never']);

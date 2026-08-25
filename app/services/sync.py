@@ -9,8 +9,10 @@ reassuring animation.
 The snapshot is separate and always useful: a JSON copy on this disk means a
 lost account, a mistaken restore or an expired free tier costs nothing.
 """
+import asyncio
 import json
 import logging
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,7 +21,7 @@ from urllib.parse import urlsplit, urlunsplit
 from sqlalchemy import text
 
 from .. import db as db_module
-from ..db import BASE_DIR, DATABASE_URL, SessionLocal, engine, is_replica, sync_replica
+from ..db import BASE_DIR, DATABASE_URL, SessionLocal, is_replica, sync_replica
 from ..models import Word, WritingSession, utcnow
 from . import backup as backup_service
 
@@ -27,6 +29,12 @@ log = logging.getLogger("vocab")
 
 BACKUP_DIR = BASE_DIR / "backups"
 KEEP_SNAPSHOTS = 10
+
+# How often the background loop asks the primary for the other machines' work.
+# Only this direction needs a timer: libSQL sends writes to the primary as they
+# are made, so "app -> server" is already continuous. Sixty seconds is well
+# under the time it takes to walk to another machine and notice a word missing.
+SYNC_EVERY_SECONDS = max(10, int(os.environ.get("VOCAB_SYNC_SECONDS", "60")))
 
 _last_sync: datetime | None = None
 _last_error: str | None = None
@@ -72,7 +80,7 @@ def _probe() -> tuple[bool, int | None, str | None]:
     """
     started = time.perf_counter()
     try:
-        with engine.connect() as connection:
+        with db_module.engine.connect() as connection:
             connection.execute(text("select 1"))
         return True, round((time.perf_counter() - started) * 1000), None
     except Exception as error:  # noqa: BLE001 - any driver error means unreachable
@@ -124,8 +132,14 @@ def pull() -> dict:
     """Bring the local replica up to date. A no-op on the other backends."""
     global _last_sync, _last_error
     if db_module.OFFLINE_READONLY:
-        return {"synced": False, "reason": "App đã khởi động lúc offline nên đang ở chế độ chỉ đọc. "
-                                           "Có mạng rồi thì khởi động lại app để đồng bộ."}
+        # Started offline. Try to rejoin before giving up: recovering here means
+        # both the timer and the Sync button heal the app, with no restart.
+        if db_module.reconnect():
+            log.info("reconnected to the primary - writes reach it again")
+        else:
+            return {"synced": False,
+                    "reason": "Chưa kết nối được máy chủ nên đang ở chế độ chỉ đọc. "
+                              f"App tự thử lại mỗi {SYNC_EVERY_SECONDS} giây."}
     if not is_replica():
         return {"synced": False, "reason": "Nguồn dữ liệu này không cần đồng bộ."}
     try:
@@ -146,6 +160,7 @@ def describe() -> dict:
         "backend": backend(),
         "target": _redact(DATABASE_URL),
         "syncable": is_replica(),
+        "auto_sync_seconds": SYNC_EVERY_SECONDS if is_replica() else None,
         # Two separate truths: can I study right now, and is the server there.
         # An embedded replica can answer yes to the first and no to the second.
         "local_ok": local_ok,
@@ -163,6 +178,24 @@ def describe() -> dict:
         ),
         "snapshot_count": len(newest),
     }
+
+
+async def keep_current() -> None:
+    """Pull on a timer for as long as the app runs.
+
+    Without this, a word added on another machine only appeared after a restart
+    or a trip to the Settings screen to press Sync. The learner should not have
+    to know which of their machines wrote a word last.
+    """
+    log.info("background sync every %ds", SYNC_EVERY_SECONDS)
+    while True:
+        await asyncio.sleep(SYNC_EVERY_SECONDS)
+        try:
+            await asyncio.to_thread(pull)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - a bad tick must not end the loop
+            log.warning("background sync tick failed: %s", error)
 
 
 def on_startup() -> None:
