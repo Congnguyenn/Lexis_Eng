@@ -4,6 +4,14 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Lexis — Vocabulary Trainer</title>
+  <!-- Installable as an app. use-credentials: without it the browser fetches
+       the manifest without the login cookie and gets a 401. -->
+  <link rel="manifest" href="/static/manifest.json" crossorigin="use-credentials" />
+  <link rel="icon" href="/static/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-180.png" />
+  <meta name="theme-color" content="#0f6f66" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Lexis" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -20,6 +28,7 @@
     </div>
     <div class="topbar-right">
       <div class="chips" id="header-stats"></div>
+      <select class="profile-switch" id="profile-switch" title="Switch profile" hidden></select>
       <button class="icon-btn" id="theme-toggle" title="Toggle light / dark">◐</button>
     </div>
   </header>
@@ -41,6 +50,8 @@
     <section class="view is-active" id="view-add">
       <div class="panel">
         <h2>Add words</h2>
+        <p class="muted">One word or phrase, or several separated by commas or new lines.
+          Nothing is saved until you press Save.</p>
         <textarea id="add-input" rows="3" placeholder="surge, in lieu of, take a stab"></textarea>
         <div class="row wrap">
           <button class="btn primary" id="add-btn">Look up</button>
@@ -63,11 +74,13 @@
           <input type="number" id="study-value" value="20" min="1" />
           <span class="muted small" id="study-hint">Suggested: 20 words. Lower is fine.</span>
         </div>
-        <label class="check"><input type="checkbox" id="study-starred" disabled />
-          Only the words I picked (<b id="study-starred-count">0</b>)</label>
-        <label class="check"><input type="checkbox" id="study-autoplay" checked />
-          Read each new card aloud (word, meaning, examples)</label>
-        <button class="btn primary" id="study-start">Start</button>
+        <div class="checks">
+          <label class="check"><input type="checkbox" id="study-starred" disabled />
+            <span>Only the words I picked (<b id="study-starred-count">0</b>)</span></label>
+          <label class="check"><input type="checkbox" id="study-autoplay" checked />
+            <span>Read each new card aloud (word, meaning, examples)</span></label>
+        </div>
+        <div class="panel-actions"><button class="btn primary" id="study-start">Start studying</button></div>
       </div>
 
       <div class="hidden" id="study-play">
@@ -87,7 +100,10 @@
             <button class="btn primary" id="study-done">Done →</button>
             <button class="btn ghost" id="study-skip">Skip</button>
             <button class="btn ghost" id="study-back">← Back</button>
-            <button class="btn ghost" id="study-replay">🔊 Replay</button>
+            <button class="btn ghost with-icon" id="study-replay"><svg viewBox="0 0 24 24" width="16" height="16"
+              fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+              aria-hidden="true"><path d="M4 9h3l5-4v14l-5-4H4z"/><path d="M16 9a3.5 3.5 0 0 1 0 6"/>
+              <path d="M18.5 6.5a7 7 0 0 1 0 11"/></svg>Replay</button>
           </div>
           <div id="study-feedback" class="small"></div>
         </div>
@@ -107,7 +123,12 @@
           <input type="number" id="quiz-value" value="20" min="1" />
           <span class="muted small" id="quiz-hint">Minimum 20 words.</span>
         </div>
-        <button class="btn primary" id="quiz-start">Start</button>
+        <div class="checks">
+          <label class="check"><input type="checkbox" id="quiz-due" checked />
+            <span>Only words due for review (<b id="quiz-due-count">0</b>) — each correct answer
+            spaces the next review further out</span></label>
+        </div>
+        <div class="panel-actions"><button class="btn primary" id="quiz-start">Start quiz</button></div>
       </div>
 
       <div class="panel hidden" id="quiz-play">
@@ -139,8 +160,10 @@
           <span class="muted small">Vietnamese words in the paragraph (100 or more).
             Every exercise uses 5 required words.</span>
         </div>
-        <button class="btn primary" id="write-start">New exercise</button>
-        <p class="muted small" id="write-start-note">Takes up to a minute or two.</p>
+        <div class="panel-actions">
+          <button class="btn primary" id="write-start">New exercise</button>
+          <span class="muted small" id="write-start-note">Takes up to a minute or two.</span>
+        </div>
       </div>
 
       <div class="hidden" id="write-play">
@@ -206,9 +229,9 @@
                 <th data-sort="part_of_speech">Type</th>
                 <th data-sort="score">Score</th>
                 <th data-sort="times_seen">Seen</th>
-                <th data-sort="last_reviewed">Last review</th>
+                <th data-sort="due_at">Next review</th>
                 <th data-sort="date_added">Added</th>
-                <th>Actions</th>
+                <th><span class="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody id="db-body"></tbody>

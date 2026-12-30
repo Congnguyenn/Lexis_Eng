@@ -1,9 +1,11 @@
 """SQLAlchemy models."""
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, Column, DateTime, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Column, DateTime, Index, Integer, String, Text
 
 from .db import Base
+
+# `profile` columns: see access.current_profile. The first profile is "".
 
 
 def utcnow() -> datetime:
@@ -13,9 +15,12 @@ def utcnow() -> datetime:
 
 class Word(Base):
     __tablename__ = "words"
+    # Unique per profile, so both learners may collect "disprove".
+    __table_args__ = (Index("ix_words_profile_word", "profile", "word", unique=True),)
 
     id = Column(Integer, primary_key=True)
-    word = Column(String, unique=True, nullable=False, index=True)
+    profile = Column(String, default="", nullable=False)
+    word = Column(String, nullable=False)
     part_of_speech = Column(String, default="")
     vn_word = Column(String, default="")        # the Vietnamese equivalent term
     vn_definition = Column(Text, default="")
@@ -47,6 +52,10 @@ class Word(Base):
     times_correct = Column(Integer, default=0)
     last_reviewed = Column(DateTime, nullable=True)
     date_added = Column(DateTime, default=utcnow)
+    # Spaced repetition (quiz.schedule): when to quiz this word next, and the
+    # gap that got it there. Never quizzed = due now.
+    due_at = Column(DateTime, nullable=True)
+    interval_days = Column(Integer, default=0)
 
     def to_dict(self) -> dict:
         return {
@@ -70,6 +79,7 @@ class Word(Base):
             "times_correct": self.times_correct or 0,
             "last_reviewed": self.last_reviewed.isoformat() + "Z" if self.last_reviewed else None,
             "date_added": self.date_added.isoformat() + "Z" if self.date_added else None,
+            "due_at": self.due_at.isoformat() + "Z" if self.due_at else None,
             "spare_examples": len(self.example_pool or []),
         }
 
@@ -85,6 +95,7 @@ class WritingSession(Base):
     __tablename__ = "writing_sessions"
 
     id = Column(Integer, primary_key=True)
+    profile = Column(String, default="", nullable=False)
     created_at = Column(DateTime, default=utcnow)
 
     vn_paragraph = Column(Text, default="")
