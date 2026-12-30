@@ -1,36 +1,36 @@
-"""Text generation through the local `claude` CLI.
+"""Text generation: the local `claude` CLI, or Gemini where there is no CLI.
 
 Writing exercises need a real language model: no dictionary API can compose a
-Vietnamese paragraph around a given word list. The CLI already installed on
-this machine runs headless with the user's existing login, so the app needs no
-extra API key.
+Vietnamese paragraph around a given word list. On the learner's own machine the
+installed CLI runs headless with their existing login, so no key is needed.
+A hosted copy has no such login; there GEMINI_API_KEY (free tier, Google AI
+Studio) stands in. The CLI wins whenever both are present.
 """
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
+
+import requests
 
 log = logging.getLogger("vocab")
 
 TIMEOUT_SECONDS = 240
 
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
+# The "-latest" alias follows Google's current Flash model, so a retired
+# version never breaks the app. Pin one with VOCAB_GEMINI_MODEL if needed.
+GEMINI_MODEL = os.environ.get("VOCAB_GEMINI_MODEL", "gemini-flash-latest")
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
 
 class LLMUnavailable(RuntimeError):
-    """Raised when no local model backend can be reached."""
+    """Raised when no model backend can be reached."""
 
 
-def available() -> bool:
-    return shutil.which("claude") is not None
-
-
-def ask_json(prompt: str) -> dict:
-    """Run one prompt and parse the JSON object out of the reply."""
-    if not available():
-        raise LLMUnavailable(
-            "Không tìm thấy lệnh `claude`. Phần luyện viết cần Claude CLI đã đăng nhập."
-        )
-
+def _ask_claude(prompt: str) -> str:
     try:
         # argv form, never a shell string: the prompt embeds database content.
         result = subprocess.run(
@@ -45,10 +45,49 @@ def ask_json(prompt: str) -> dict:
     if result.returncode != 0:
         log.warning("claude CLI exited %s: %s", result.returncode, result.stderr[:400])
         raise LLMUnavailable("Claude CLI báo lỗi — kiểm tra `claude` đã đăng nhập chưa.")
+    return result.stdout
 
-    match = re.search(r"\{.*\}", result.stdout, re.S)
+
+def _ask_gemini(prompt: str) -> str:
+    try:
+        response = requests.post(
+            GEMINI_URL.format(model=GEMINI_MODEL),
+            # Key in a header, not the URL, so it never lands in a log line.
+            headers={"x-goog-api-key": GEMINI_KEY},
+            # No JSON mode: ask_json extracts the object from plain text, as for claude.
+            json={"contents": [{"parts": [{"text": prompt}]}]},
+            timeout=TIMEOUT_SECONDS,
+        )
+    except requests.RequestException as exc:
+        raise LLMUnavailable("Không kết nối được Gemini, hãy thử lại.") from exc
+
+    if response.status_code == 429:
+        raise LLMUnavailable("Đã hết lượt Gemini miễn phí hôm nay — thử lại sau.")
+    if not response.ok:
+        log.warning("Gemini returned %s: %s", response.status_code, response.text[:400])
+        raise LLMUnavailable(f"Gemini báo lỗi ({response.status_code}).")
+
+    try:
+        parts = response.json()["candidates"][0]["content"]["parts"]
+        return "".join(part.get("text", "") for part in parts)
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise LLMUnavailable("Gemini không trả về nội dung.") from exc
+
+
+def ask_json(prompt: str) -> dict:
+    """Run one prompt and parse the JSON object out of the reply."""
+    if shutil.which("claude"):
+        reply = _ask_claude(prompt)
+    elif GEMINI_KEY:
+        reply = _ask_gemini(prompt)
+    else:
+        raise LLMUnavailable(
+            "Không tìm thấy lệnh `claude` hay GEMINI_API_KEY. Phần luyện viết cần một trong hai."
+        )
+
+    match = re.search(r"\{.*\}", reply, re.S)
     if not match:
-        raise LLMUnavailable("Không đọc được kết quả JSON từ Claude CLI.")
+        raise LLMUnavailable("Không đọc được kết quả JSON từ mô hình.")
 
     try:
         return json.loads(match.group(0))

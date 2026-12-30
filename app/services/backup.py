@@ -8,7 +8,7 @@ local SQLite file to a shared server.
 """
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, text
+from sqlalchemy import DateTime, Integer, inspect, select, text
 from sqlalchemy.orm import Session
 
 from ..models import Word, WritingSession, utcnow
@@ -21,17 +21,19 @@ FORMAT_VERSION = 1
 TABLES = (Word, WritingSession, Setting)
 
 
-def _dump(row) -> dict:
-    """Every column, JSON-safe.
+def _dump(db: Session, model) -> list[dict]:
+    """Every row, every column the database actually has, JSON-safe.
 
-    Not Word.to_dict(): that one is shaped for the UI and drops example_pool,
-    which is exactly the kind of loss a backup must not have.
+    Not Word.to_dict(): that one is shaped for the UI and drops example_pool.
+    Only existing columns, so an older database (migrate.py's source is never
+    migrated) still exports; _load fills the missing ones with defaults.
     """
-    data = {}
-    for column in row.__table__.columns:
-        value = getattr(row, column.name)
-        data[column.name] = value.isoformat() if isinstance(value, datetime) else value
-    return data
+    present = {c["name"] for c in inspect(db.get_bind()).get_columns(model.__tablename__)}
+    columns = [c for c in model.__table__.columns if c.name in present]
+    return [
+        {k: v.isoformat() if isinstance(v, datetime) else v for k, v in row.items()}
+        for row in db.execute(select(*columns)).mappings()
+    ]
 
 
 def _load(model, data: dict):
@@ -50,7 +52,7 @@ def _load(model, data: dict):
 def export_all(db: Session) -> dict:
     payload = {"version": FORMAT_VERSION, "exported_at": utcnow().isoformat()}
     for model in TABLES:
-        payload[model.__tablename__] = [_dump(row) for row in db.query(model).all()]
+        payload[model.__tablename__] = _dump(db, model)
     return payload
 
 

@@ -1,0 +1,24 @@
+# Render blueprint: New -> Blueprint -> pick this repo. Values marked
+# `sync: false` are secrets; Render asks for them once and never reads them
+# from Git. See "Hosting it" in the README.
+services:
+  - type: web
+    name: lexis
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    # Render does not always set PORT; 10000 is the port it expects by default.
+    startCommand: uvicorn main:app --host 0.0.0.0 --port ${PORT:-10000}
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.12
+      - key: VOCAB_DATABASE_URL
+        sync: false
+      - key: VOCAB_AUTH_TOKEN
+        sync: false
+      - key: VOCAB_PASSWORD
+        sync: false
+      - key: VOCAB_PROFILES
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

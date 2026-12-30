@@ -152,19 +152,63 @@ Word ids are preserved, because `writing_sessions.target_words` refers to them.
 
 ---
 
+## Hosting it
+
+The same code runs as a small website, for using Lexis from a computer where
+nothing can be installed. `render.yaml` describes it for [Render](https://render.com)'s
+free tier, which sleeps after 15 idle minutes and takes about a minute to wake.
+
+1. **Gemini key** (for the Write screen): <https://aistudio.google.com/apikey>.
+   Free, with a small daily cap; on the free tier Google may use the prompts to
+   improve its products, so write nothing private in an exercise.
+2. **Password**: `python -c "import secrets; print(secrets.token_urlsafe(18))"`.
+3. **Update every machine first.** The first start of this version changes the
+   shared Turso database (each word gains an owner). A machine still on older
+   code would then show both learners' words mixed, and refuse to add a word
+   the other learner already has. So on each machine: stop the app, `git pull`,
+   add the `VOCAB_PROFILES` line to `.env`, start it again.
+4. Render → **New → Blueprint** → this repository, then fill in:
+
+| Variable | Value |
+|---|---|
+| `VOCAB_DATABASE_URL`, `VOCAB_AUTH_TOKEN` | the same Turso values as in `.env` |
+| `VOCAB_PASSWORD` | the password from step 2 (12+ characters, or startup refuses) |
+| `VOCAB_PROFILES` | e.g. `Alice,Bob` — also put this line in `.env` on every machine |
+| `GEMINI_API_KEY` | the key from step 1 |
+
+The browser asks for the password once (any username), then stays logged in for 30 days. The header
+then shows a profile menu; switching needs no password, it only chooses whose
+words you see. The first profile owns the collection that existed before
+profiles, so leaving `VOCAB_PROFILES` unset anywhere still shows that one.
+
+On the website, `backups/` lives on a disk Render wipes at every restart. Turso
+holds the data; your own machine keeps writing the JSON snapshots. Backup and
+restore cover **both** profiles: a restore replaces everyone's words.
+
+Settings (the scoring numbers) are shared by both profiles.
+
+---
+
 ## Security
 
-This app is localhost-only, and that is enforced in code rather than left to
-configuration. Three checks run on every request (`local_only` in `app/api.py`):
+Locally the app is localhost-only; hosted, it adds a password. Both are enforced
+in code. These checks run on every request (`guard` in `app/api.py`, settings in
+`app/access.py`):
 
 | Risk | Why it is real | Defence |
 |---|---|---|
-| **DNS rebinding** | Any website can point its own domain at 127.0.0.1 and then talk to your server as same-origin. This is the main way localhost apps get attacked. | Reject any request whose `Host` header is not `localhost` / `127.0.0.1` / `::1`. |
-| **Cross-site requests** | `/api/words/stream` is a GET that writes, so an `<img src="http://127.0.0.1:8000/api/…">` on a hostile page would reach it. | Reject a foreign `Origin`, or a `Sec-Fetch-Site` of `cross-site` / `same-site`. |
-| **MIME sniffing, referrer leakage** | Browsers guessing content types; the page URL travelling with outbound requests. | `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. |
+| **DNS rebinding** | Any website can point its own domain at your server and then talk to it as same-origin. | Reject any request whose `Host` is not `localhost` / `127.0.0.1` / `::1` or the one public hostname. |
+| **Strangers on the internet** | The hosted URL is reachable by anyone. | `VOCAB_PASSWORD` via HTTP Basic auth, compared in constant time, on every path including static files and `/docs`. At most 20 wrong guesses a minute across all clients; past that every password attempt gets 429 until the minute passes. A browser that already logged in carries a 30-day `HttpOnly` cookie (derived from the password, so changing the password logs everyone out) and is never caught by that limit. A public host without a 12+ character password refuses to start. HSTS, sent from the first 401 on, keeps the password off plain HTTP. |
+| **Cross-site requests** | An `<img src=…>` or a form on a hostile page would reach the API with the browser's saved password. | Reject a foreign `Origin`, or a `Sec-Fetch-Site` of `cross-site` / `same-site` — except a GET page navigation, so links to the app from email or chat still open it. |
+| **Clickjacking, MIME sniffing, referrer leakage** | Framing the app inside another page; browsers guessing content types; the page URL travelling with outbound requests. | `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. |
 
-Also checked and clean: uvicorn binds `127.0.0.1`, not `0.0.0.0` (do not change that —
-there is no authentication); no CORS middleware; everything injected into the DOM goes
+Profiles are not a security boundary: both learners share the password. A row
+of one profile can still not be read or changed through the other — every query
+filters by profile and a foreign id answers 404.
+
+Also checked and clean: `python main.py` binds `127.0.0.1`; only the Render start
+command binds `0.0.0.0`, and on Render the app will not start without a password
+(never bind `0.0.0.0` anywhere else without setting one); no CORS middleware; everything injected into the DOM goes
 through `esc()`, which matters because content arrives from external APIs and not only
 from you; all queries use bound ORM parameters; mp3 filenames are server-generated hashes;
 malformed numeric input returns 400/404 rather than 500.
@@ -325,8 +369,10 @@ effect on the next answer. **Restore defaults** puts everything back.
 ```
 main.py                    # entry point: python main.py | uvicorn main:app
 migrate.py                 # copy the collection between two databases
+render.yaml                # hosted deployment (see "Hosting it")
 app/
-  api.py                   # REST endpoints, localhost guard, static hosting
+  access.py                # allowed hosts, password, profiles
+  api.py                   # REST endpoints, request guard, static hosting
   db.py                    # engine, session, schema creation and additive migrations
   models.py                # words, writing_sessions
   services/
@@ -418,4 +464,4 @@ is refused rather than scored high by accident.
 ---
 
 ## Out of scope
-User accounts, a mobile app, .exe packaging, cloud deployment.
+Separate user accounts, a mobile app, .exe packaging.
