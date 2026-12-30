@@ -2,7 +2,9 @@
 import random
 import re
 import unicodedata
+from datetime import timedelta
 
+from ..models import utcnow
 from . import config
 
 # Defaults only; the live values come from the settings table so the learner
@@ -36,7 +38,32 @@ def weight(word) -> float:
     return float(value)
 
 
-def resolve_size(total: int, mode: str, value: float) -> tuple[int, str | None]:
+def is_due(word, now=None) -> bool:
+    return word.due_at is None or word.due_at <= (now or utcnow())
+
+
+def schedule(word, correct: bool, hint_used: bool) -> int:
+    """Set the next review date; returns the gap in days.
+
+    Reviewing just before forgetting is what makes words stick (the spacing
+    effect), so each unaided success on a due word pushes the next review
+    further out: 1, 3, 7, 16, 37 ... days. A success with a hint, or before the
+    word was due, keeps the gap (recalling it minutes later proves nothing
+    about a week); a miss brings the word back tomorrow.
+    """
+    gap = word.interval_days or 0
+    if not correct:
+        gap = 1
+    elif hint_used or not is_due(word):
+        gap = max(gap, 1)
+    else:
+        gap = {0: 1, 1: 3}.get(gap, round(gap * 2.3))
+    word.interval_days = gap
+    word.due_at = utcnow() + timedelta(days=gap)
+    return gap
+
+
+def resolve_size(total: int, mode: str, value: float, pool: str = "collection") -> tuple[int, str | None]:
     """Clamp the requested quiz size to the enforced minimums.
 
     The spec sets two floors (10% of the corpus, or 20 words). They disagree on
@@ -63,14 +90,14 @@ def resolve_size(total: int, mode: str, value: float) -> tuple[int, str | None]:
     if size < floor:
         size = floor
         notices.append(
-            f"Only {total} words in the collection — using all of them."
+            f"Only {total} words in the {pool} — using all of them."
             if floor == total
             else f"A session needs at least {min_count} words — raised to {floor}."
         )
 
     if size > total:
         size = total
-        notices.append(f"Only {total} words in the collection — using all of them.")
+        notices.append(f"Only {total} words in the {pool} — using all of them.")
 
     return size, " ".join(dict.fromkeys(notices)) or None
 
@@ -305,4 +332,5 @@ def apply_result(word, correct: bool, hint_used: bool, elapsed_ms: int = 0) -> d
     if correct:
         word.times_correct = (word.times_correct or 0) + 1
 
-    return {"old_score": old, "new_score": word.score, "delta": delta, "message": message}
+    return {"old_score": old, "new_score": word.score, "delta": delta, "message": message,
+            "next_review_days": schedule(word, correct, hint_used)}

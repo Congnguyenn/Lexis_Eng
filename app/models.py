@@ -52,6 +52,10 @@ class Word(Base):
     times_correct = Column(Integer, default=0)
     last_reviewed = Column(DateTime, nullable=True)
     date_added = Column(DateTime, default=utcnow)
+    # Spaced repetition (quiz.schedule): when to quiz this word next, and the
+    # gap that got it there. Never quizzed = due now.
+    due_at = Column(DateTime, nullable=True)
+    interval_days = Column(Integer, default=0)
 
     def to_dict(self) -> dict:
         return {
@@ -75,6 +79,7 @@ class Word(Base):
             "times_correct": self.times_correct or 0,
             "last_reviewed": self.last_reviewed.isoformat() + "Z" if self.last_reviewed else None,
             "date_added": self.date_added.isoformat() + "Z" if self.date_added else None,
+            "due_at": self.due_at.isoformat() + "Z" if self.due_at else None,
             "spare_examples": len(self.example_pool or []),
         }
 

@@ -181,6 +181,12 @@ then shows a profile menu; switching needs no password, it only chooses whose
 words you see. The first profile owns the collection that existed before
 profiles, so leaving `VOCAB_PROFILES` unset anywhere still shows that one.
 
+**Install it as an app**: in Chrome or Edge, menu (⋮) → *Cast, save and share* →
+*Install page as app* (the menu entry; Lexis has no service worker, so Chrome may not
+offer an install icon in the address bar); on an iPhone, Safari → Share → *Add to Home Screen*;
+on Android, Chrome → menu → *Add to Home screen*. It opens full-screen with its
+own icon. The icons are the only files served without the password.
+
 On the website, `backups/` lives on a disk Render wipes at every restart. Turso
 holds the data; your own machine keeps writing the JSON snapshots. Backup and
 restore cover **both** profiles: a restore replaces everyone's words.
@@ -271,6 +277,14 @@ The word is on screen while you retype it, so this is exposure, not recall.
 Six question types, chosen at random per word: pick the meaning, fill the blank, pick the
 synonym, Vietnamese → English, listening (audio only), spelling (audio plus definition).
 
+**Review dates.** Every answer sets when the word is due again, because reviewing just
+before you would forget is what makes words stick (the spacing effect). A correct answer
+without a hint on a due word pushes the next review further out — 1, 3, 7, 16, 37 days —
+a correct answer with a hint, or before the word was due, keeps the gap, and a miss brings
+the word back tomorrow. A word never
+quizzed is due now. **Only words due for review** (on by default) runs the quiz on exactly
+those; the header's *due* count is the same number.
+
 **Selection.** The collection splits around the mastery threshold. Each session is about
 90% words that need work and 10% already-known words, so the known ones still get checked.
 Inside each group the weight is `(100 − score) + 5`, plus 40 for a word never seen and
@@ -343,9 +357,10 @@ otherwise the exercise would just be a retry loop.
 Second in the tab bar, next to Add: both screens are about building the collection, while
 Study, Quiz and Write are about practising it, and Progress and Settings close the row.
 
-Sortable table, search by word or part of speech, and per-row actions: new example, edit
-(fill in anything the lookup missed), **reset** the score to 0, delete. Score shows as a
-number and a colour bar.
+Sortable table, search by word or part of speech, and per-row icon actions: new example,
+edit (fill in anything the lookup missed), **send to** the other profile (copies the word,
+not its progress), **reset** the score to 0 (and makes it due again), delete. Score shows as
+a number and a colour bar; **Next review** says when the quiz will ask for it again.
 
 The **★** in the first column adds a word to the picked study list, which Study can then
 run on its own. **Picked only** filters the table down to that list; **Study these →**

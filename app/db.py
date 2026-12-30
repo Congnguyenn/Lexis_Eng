@@ -188,6 +188,17 @@ def get_db():
         db.close()
 
 
+# Columns added after the first release; add_missing_columns creates them.
+ADDED_COLUMNS = {
+    "words": {"vn_word": "TEXT DEFAULT \'\'", "starred": "BOOLEAN DEFAULT FALSE",
+              "profile": "TEXT NOT NULL DEFAULT \'\'",
+              # TIMESTAMP, not DATETIME: Postgres has no DATETIME; SQLite accepts both.
+              "due_at": "TIMESTAMP", "interval_days": "INTEGER DEFAULT 0"},
+    "writing_sessions": {"dismissed": "TEXT DEFAULT \'[]\'",
+                         "profile": "TEXT NOT NULL DEFAULT \'\'"},
+}
+
+
 def init_db() -> None:
     from . import models  # noqa: F401  (register mappers before create_all)
     from .services import config  # noqa: F401  (registers the settings table)
@@ -197,14 +208,16 @@ def init_db() -> None:
         add_missing_columns()
         return
     # A read-only replica cannot migrate. One synced after the primary was
-    # migrated is fine; one older than profiles would fail every query.
+    # migrated is fine; an older one would fail every query.
     from sqlalchemy import inspect
 
-    if "profile" not in {column["name"] for column in inspect(engine).get_columns("words")}:
-        raise SystemExit(
-            "Đang offline và bản dữ liệu trên máy này cũ hơn phiên bản có hồ sơ (profile). "
-            "Hãy kết nối mạng, mở app một lần để cập nhật, sau đó dùng offline bình thường."
-        )
+    inspector = inspect(engine)
+    for table, columns in ADDED_COLUMNS.items():
+        if set(columns) - {column["name"] for column in inspector.get_columns(table)}:
+            raise SystemExit(
+                "Đang offline và bản dữ liệu trên máy này cũ hơn phiên bản app. "
+                "Hãy kết nối mạng, mở app một lần để cập nhật, sau đó dùng offline bình thường."
+            )
 
 
 def add_missing_columns(target=None) -> None:
@@ -221,16 +234,10 @@ def add_missing_columns(target=None) -> None:
 
     target = target or engine
 
-    wanted = {
-        "words": {"vn_word": "TEXT DEFAULT \'\'", "starred": "BOOLEAN DEFAULT FALSE",
-                  "profile": "TEXT NOT NULL DEFAULT \'\'"},
-        "writing_sessions": {"dismissed": "TEXT DEFAULT \'[]\'",
-                             "profile": "TEXT NOT NULL DEFAULT \'\'"},
-    }
     inspector = inspect(target)
 
     with target.begin() as connection:
-        for table, columns in wanted.items():
+        for table, columns in ADDED_COLUMNS.items():
             existing = {column["name"] for column in inspector.get_columns(table)}
             for name, ddl in columns.items():
                 if name not in existing:

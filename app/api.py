@@ -77,7 +77,11 @@ def _refusal(request: Request, hostname: str | None) -> JSONResponse | None:
     if hostname not in access.ALLOWED_HOSTS:
         return JSONResponse({"detail": "Unknown host."}, status_code=403)
 
-    if access.PASSWORD and not access.login_ok(request.cookies.get(access.LOGIN_COOKIE, "")):
+    # App icons hold no data, and installers may fetch them without credentials.
+    path = request.url.path
+    public_asset = path.startswith("/static/icons/") and ".." not in path and request.method == "GET"
+    if (access.PASSWORD and not public_asset
+            and not access.login_ok(request.cookies.get(access.LOGIN_COOKIE, ""))):
         now = time.monotonic()
         while _wrong_guesses and now - _wrong_guesses[0] > 60:
             _wrong_guesses.popleft()
@@ -107,8 +111,10 @@ async def guard(request: Request, call_next):
     refusal = _refusal(request, hostname)
     response = refusal or await call_next(request)
     if (access.PASSWORD and refusal is None
+            and access.password_ok(request.headers.get("authorization", ""))
             and not access.login_ok(request.cookies.get(access.LOGIN_COOKIE, ""))):
-        # The password was just accepted: log this browser in for 30 days.
+        # The password itself was just accepted (not a public icon, not the
+        # cookie): log this browser in for 30 days.
         response.set_cookie(access.LOGIN_COOKIE, access.LOGIN_TOKEN, max_age=30 * 86400,
                             httponly=True, samesite="lax",
                             secure=bool(access.PUBLIC_HOST) and hostname == access.PUBLIC_HOST)
@@ -179,6 +185,7 @@ SORTABLE = {
     "times_seen": Word.times_seen,
     "last_reviewed": Word.last_reviewed,
     "date_added": Word.date_added,
+    "due_at": Word.due_at,
 }
 
 
@@ -207,12 +214,13 @@ def stats(db: Session = Depends(get_db), profile: str = Profile) -> dict:
         return db.query(func.count(Word.id)).filter(Word.profile == profile, *conditions).scalar() or 0
 
     average = db.query(func.avg(Word.score)).filter(Word.profile == profile).scalar() or 0
-    week_ago = utcnow() - timedelta(days=7)
+    now = utcnow()
+    week_ago = now - timedelta(days=7)
     return {
         "total": count(),
         "average_score": round(float(average), 1),
         "added_this_week": count(Word.date_added >= week_ago),
-        "due_for_review": count(Word.score < 30),
+        "due_for_review": count(Word.due_at.is_(None) | (Word.due_at <= now)),
         "starred": count(Word.starred.is_(True)),
     }
 
@@ -357,6 +365,7 @@ def reset_word_score(word_id: int, db: Session = Depends(get_db), profile: str =
     """Send one word back to zero, keeping its history counters intact."""
     row = _require(db, word_id, profile)
     row.score = 0
+    row.due_at, row.interval_days = None, 0  # due again now, gaps start over
     db.commit()
     db.refresh(row)
     return row.to_dict()
@@ -392,6 +401,27 @@ def star_word(
     db.commit()
     db.refresh(row)
     return row.to_dict()
+
+
+@app.post("/api/words/{word_id}/send")
+def send_word(
+    word_id: int, payload: dict = Body(...), db: Session = Depends(get_db),
+    profile: str = Profile,
+) -> dict:
+    """Copy a word's content (not its scores) into another profile's collection."""
+    row = _require(db, word_id, profile)
+    name = payload.get("to")
+    if name not in access.PROFILES:
+        raise HTTPException(status_code=400, detail="Unknown profile.")
+    target = "" if name == access.PROFILES[0] else name
+    if target == profile:
+        raise HTTPException(status_code=400, detail="That is your own profile.")
+    if _find(db, target, row.word):
+        return {"status": "duplicate", "to": name}
+    db.add(Word(word=row.word, profile=target, score=config_service.get("new_word_score"),
+                **{field: getattr(row, field) for field in SAVEABLE if field != "word"}))
+    db.commit()
+    return {"status": "sent", "to": name}
 
 
 @app.post("/api/words/{word_id}/examples")
@@ -711,6 +741,7 @@ async def writing_grade(session_id: int, payload: dict = Body(...), profile: str
                     word = db.get(Word, target.get("id"))
                     if word and word.profile == profile:
                         word.score = 0
+                        quiz_service.schedule(word, correct=False, hint_used=False)
                         word.times_seen = (word.times_seen or 0) + 1
                         word.last_reviewed = utcnow()
             db.commit()
@@ -892,8 +923,15 @@ def quiz_start(payload: dict = Body(...), db: Session = Depends(get_db), profile
     if not corpus:
         raise HTTPException(status_code=400, detail="Kho từ đang trống — hãy thêm từ trước.")
 
-    size, notice = quiz_service.resolve_size(len(corpus), mode, value)
-    selected = quiz_service.pick_words(corpus, size)
+    # "Due only" narrows what is asked; distractors still come from everything.
+    due_only = bool(payload.get("due"))
+    pool = [w for w in corpus if quiz_service.is_due(w)] if due_only else corpus
+    if not pool:
+        raise HTTPException(status_code=400, detail="Hôm nay không còn từ nào đến hạn ôn — giỏi lắm!")
+
+    size, notice = quiz_service.resolve_size(len(pool), mode, value,
+                                             "due list" if due_only else "collection")
+    selected = quiz_service.pick_words(pool, size)
     questions = [quiz_service.build_question(w, corpus, i) for i, w in enumerate(selected)]
     return {"notice": notice, "total": len(questions), "questions": questions}
 
