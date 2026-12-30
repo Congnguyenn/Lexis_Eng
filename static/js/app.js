@@ -4,6 +4,19 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+/* Line icons, drawn for Lexis: same stroke on every OS, unlike emoji. */
+const svg = (paths) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+  stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+const ICON = {
+  speaker: svg('<path d="M4 9h3l5-4v14l-5-4H4z"/><path d="M16 9a3.5 3.5 0 0 1 0 6"/><path d="M18.5 6.5a7 7 0 0 1 0 11"/>'),
+  example: svg('<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>'),
+  edit: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>'),
+  reset: svg('<path d="M4 12a8 8 0 1 0 2.3-5.7"/><path d="M4 4v5h5"/>'),
+  remove: svg('<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/>'),
+  send: svg('<path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4z"/>'),
+};
+let OTHER_PROFILES = [];      // profiles a word can be sent to
+
 const WORDS = new Map();      // id -> saved word, the client-side cache
 const PREVIEWS = new Map();   // temp key -> looked-up word not yet saved
 let previewSeq = 0;
@@ -51,6 +64,7 @@ $('#theme-toggle').onclick = () => {
   try {
     const { profiles, current } = await api('/api/profiles');
     if (profiles.length < 2) return;
+    OTHER_PROFILES = profiles.filter((name) => name !== current);
     select.innerHTML = profiles.map((name) =>
       `<option value="${esc(name)}"${name === current ? ' selected' : ''}>${esc(name)}</option>`).join('');
     select.hidden = false;
@@ -79,7 +93,7 @@ const goto = (view) => $(`.tab[data-view="${view}"]`).click();
 /* ------------------------------ audio ------------------------------ */
 function speaker(text) {
   return `<span class="speak" data-text="${esc(text)}">
-    <button class="sp-main" title="Play (US)">🔊</button>
+    <button class="sp-main" title="Play (US)" aria-label="Play">${ICON.speaker}</button>
     <span class="accents"><button data-accent="us">US</button><button data-accent="uk">UK</button></span>
   </span>`;
 }
@@ -324,6 +338,7 @@ async function refreshStats() {
       <div class="stat"><span class="n">${s.added_this_week}</span><span class="k">Added this week</span></div>
       <div class="stat"><span class="n">${s.due_for_review}</span><span class="k">Due for review</span></div>`;
     paintPicked(s.starred || 0);
+    $('#quiz-due-count').textContent = s.due_for_review;
     return s;
   } catch { return null; }
 }
@@ -573,6 +588,7 @@ $('#quiz-start').onclick = async () => {
       body: JSON.stringify({
         mode: $('#quiz-mode .is-active').dataset.mode,
         value: Number($('#quiz-value').value),
+        due: $('#quiz-due').checked,
       }),
     });
     if (data.notice) toast(data.notice);
@@ -664,7 +680,8 @@ function showFeedback(result) {
       <div><b>${result.correct ? 'Correct' : 'Not quite'}</b> — ${esc(result.message)}</div>
       <div class="small">Answer: <b>${esc(result.expected)}</b> ${speaker(result.word)}
         ${result.vn_definition ? `· ${esc(result.vn_definition)}` : ''}</div>
-      <div class="small delta">Score ${result.old_score} → ${result.new_score} (${sign}${result.delta})</div>
+      <div class="small delta">Score ${result.old_score} → ${result.new_score} (${sign}${result.delta})
+        · next review ${result.next_review_days === 1 ? 'tomorrow' : `in ${result.next_review_days} days`}</div>
       <div class="row"><button class="btn primary" id="quiz-next">
         ${quiz.index + 1 < quiz.total ? 'Next' : 'See summary'}</button></div>
     </div>`;
@@ -717,6 +734,16 @@ function scoreCell(score) {
 }
 
 const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('en-GB') : '—');
+
+/* When the word is next due: "now" for anything never quizzed or overdue. */
+function fmtDue(iso) {
+  const days = iso ? Math.ceil((new Date(iso) - Date.now()) / 86400000) : 0;
+  if (days <= 0) return '<span class="due-now">now</span>';
+  return days === 1 ? 'tomorrow' : `in ${days} d`;
+}
+
+const actButton = (icon, title, attrs, extra = '') =>
+  `<button class="icon-act${extra}" title="${esc(title)}" aria-label="${esc(title)}" ${attrs}>${ICON[icon]}</button>`;
 
 /* ------------------------------ the picked study list ------------------------------ */
 /* Study normally chooses for the learner, weakest-first across the whole
@@ -782,14 +809,16 @@ async function loadDatabase() {
       <td class="muted">${esc(w.part_of_speech) || '—'}</td>
       <td>${scoreCell(w.score)}</td>
       <td>${w.times_seen} <span class="muted small">(${w.times_correct} ok)</span></td>
-      <td class="muted">${fmtDate(w.last_reviewed)}</td>
+      <td class="muted">${fmtDue(w.due_at)}</td>
       <td class="muted">${fmtDate(w.date_added)}</td>
-      <td>
-        <button class="btn tiny ghost" data-new-example="${w.id}">Example</button>
-        <button class="btn tiny ghost" data-edit="${w.id}">Edit</button>
-        <button class="btn tiny ghost" data-reset="${w.id}" data-word="${esc(w.word)}">Reset</button>
-        <button class="btn tiny danger" data-remove="${w.id}" data-word="${esc(w.word)}">Delete</button>
-      </td>
+      <td><div class="acts">
+        ${actButton('example', 'New example', `data-new-example="${w.id}"`)}
+        ${actButton('edit', 'Edit', `data-edit="${w.id}"`)}
+        ${OTHER_PROFILES.map((name) => actButton('send', `Send to ${name}`,
+          `data-send="${w.id}" data-to="${esc(name)}" data-word="${esc(w.word)}"`)).join('')}
+        ${actButton('reset', 'Reset score to 0', `data-reset="${w.id}" data-word="${esc(w.word)}"`)}
+        ${actButton('remove', 'Delete', `data-remove="${w.id}" data-word="${esc(w.word)}"`, ' danger')}
+      </div></td>
     </tr>`).join('') : `<tr><td colspan="8" class="muted">${
       dbPickedOnly ? 'No words picked yet — clear the filter and star the ones you want.'
                    : 'No words match.'}</td></tr>`;
@@ -810,6 +839,18 @@ document.addEventListener('click', async (event) => {
   const detail = event.target.closest('[data-detail]');
   const reset = event.target.closest('[data-reset]');
   const star = event.target.closest('[data-star]');
+  const send = event.target.closest('[data-send]');
+
+  if (send) {
+    try {
+      const { status, to } = await api(`/api/words/${send.dataset.send}/send`, {
+        method: 'POST', body: JSON.stringify({ to: send.dataset.to }),
+      });
+      toast(status === 'sent' ? `“${send.dataset.word}” sent to ${to}.`
+                              : `${to} already has “${send.dataset.word}”.`);
+    } catch (err) { toast(err.message, 'err'); }
+    return;
+  }
 
   if (star) {
     star.disabled = true;
@@ -1137,10 +1178,10 @@ async function loadWritingHistory() {
 }
 
 /* ============================== PROGRESS ============================== */
-/* Two charts. Score bands are an ordered scale, so they use one hue stepping
-   light -> dark (validated for both themes); the writing trend is a single
-   series, so it needs no legend and wears the accent colour. */
-const RAMP = ['var(--ramp-1)', 'var(--ramp-2)', 'var(--ramp-3)'];
+/* Score bands wear the same red / amber / green as the score bars in the
+   Words table, so one colour means one thing everywhere. The writing trend is
+   a single series and wears the accent colour. */
+const RAMP = ['var(--bad)', 'var(--warn)', 'var(--good)'];
 
 function bandChart(bands, total) {
   if (!total) return '<p class="muted">Add some words to see the distribution.</p>';
