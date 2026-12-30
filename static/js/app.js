@@ -17,7 +17,16 @@ function toast(message, kind = '') {
   setTimeout(() => node.remove(), 3800);
 }
 
+/* All tabs share the profile cookie: if another tab switched, reload rather
+   than write into the other learner's collection. */
+const profileCookie = () => (document.cookie.match(/(?:^|; )lexis_profile=([^;]*)/) || [])[1] || '';
+const LOADED_PROFILE = profileCookie();
+
 async function api(url, options = {}) {
+  if (profileCookie() !== LOADED_PROFILE) {
+    location.reload();
+    throw new Error('Profile changed in another tab — reloading.');
+  }
   const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...options });
   if (!res.ok) {
     const detail = await res.json().catch(() => ({}));
@@ -35,6 +44,23 @@ $('#theme-toggle').onclick = () => {
   localStorage.setItem('lexis-theme', next);
   if ($('#view-progress').classList.contains('is-active')) loadProgress();
 };
+
+/* Profile menu: switching sets the cookie and reloads. */
+(async () => {
+  const select = $('#profile-switch');
+  try {
+    const { profiles, current } = await api('/api/profiles');
+    if (profiles.length < 2) return;
+    select.innerHTML = profiles.map((name) =>
+      `<option value="${esc(name)}"${name === current ? ' selected' : ''}>${esc(name)}</option>`).join('');
+    select.hidden = false;
+    select.onchange = () => {
+      const secure = location.protocol === 'https:' ? '; secure' : '';
+      document.cookie = `lexis_profile=${encodeURIComponent(select.value)}; path=/; max-age=31536000; samesite=strict${secure}`;
+      location.reload();
+    };
+  } catch { /* single-profile behaviour is the safe fallback */ }
+})();
 
 $$('.tab').forEach((tab) => {
   tab.onclick = () => {
