@@ -502,6 +502,10 @@ async def quick_add(payload: dict = Body(...), profile: str = Profile) -> dict:
                 return {"status": "duplicate", "word": existing.to_dict()}
 
             data = enrich_service.enrich(term)
+            # The lookup may correct the term ("disproved" -> "disprove").
+            existing = _find(db, profile, data["word"])
+            if existing:
+                return {"status": "duplicate", "word": existing.to_dict()}
             data.pop("missing", None)
             data.pop("typed_as", None)
             data.pop("source", None)

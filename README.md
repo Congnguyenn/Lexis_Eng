@@ -150,12 +150,17 @@ and Google Translate/TTS.
 
 ### Add
 Type one term, or several separated by commas or new lines. **Look up** saves nothing.
-Each result is a card with **Save** and **Discard**, plus **Save all**.
+Each result is a card with **Save**, **Discard** and **Edit** (fix anything before saving),
+plus **Save all**.
 
-Lookups go to dictionaryapi.dev first, then Wiktionary (idioms, phrases), then shorter
-versions of the phrase (`take a real stab` → `take a stab`, as the card notes). Each card
-shows the Vietnamese meaning (single words only), the definition, examples (topped up from
-[Tatoeba](https://tatoeba.org)), synonyms and antonyms (Datamuse), and 🔊 US/UK audio.
+With `GEMINI_API_KEY` set, one Gemini request per word fills the whole card: the Vietnamese
+meaning, definition, IPA, two examples with translations, synonyms and antonyms, and the
+canonical form of a loosely typed idiom (`take a real stab` → `take a stab`). The prompt
+is `LOOKUP_PROMPT` in `app/services/enrich.py`. Without a key, or when Gemini fails or the
+free daily limit runs out, the free sources take over: dictionaryapi.dev, then Wiktionary,
+then shorter versions of the phrase, with examples from [Tatoeba](https://tatoeba.org),
+synonyms from Datamuse, and Google Translate for the Vietnamese. Until it is saved, the card's chip
+shows which source answered.
 
 ### Study
 Pick a number of words or a share of the collection. **Only the words I picked** uses
@@ -240,7 +245,7 @@ app/
     examples.py            # Tatoeba examples
     translate.py           # EN -> VI, cached
     tts.py                 # gTTS with an mp3 cache
-    enrich.py              # the lookup pipeline
+    enrich.py              # the lookup: Gemini first, free sources as backup
     quiz.py                # selection, questions, scoring, review dates
     llm.py                 # `claude` CLI, or Gemini when there is no CLI
     grammar.py             # LanguageTool
@@ -268,7 +273,8 @@ Your draft is saved before marking starts.
 ## Known limits
 
 - An invented phrase that no dictionary has gets an empty card; fill it in with Edit.
-- Translations of single words can be wrong (`spate` → *cái xẻng*); read synonyms in English.
+- Gemini can get a very rare word wrong; check the card and use **Edit** before saving.
+- Without Gemini, translations of single words can be wrong (`spate` → *cái xẻng*).
 - Phrase synonyms are loose matches, and phrases get no antonyms.
 - Writing exercises need 10–20 studied words with a Vietnamese meaning; with fewer, the app
   adds unstudied words and tells you.
