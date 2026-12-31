@@ -48,7 +48,7 @@ def _ask_claude(prompt: str) -> str:
     return result.stdout
 
 
-def _ask_gemini(prompt: str) -> str:
+def _ask_gemini(prompt: str, timeout: int = TIMEOUT_SECONDS) -> str:
     try:
         response = requests.post(
             GEMINI_URL.format(model=GEMINI_MODEL),
@@ -56,7 +56,7 @@ def _ask_gemini(prompt: str) -> str:
             headers={"x-goog-api-key": GEMINI_KEY},
             # No JSON mode: ask_json extracts the object from plain text, as for claude.
             json={"contents": [{"parts": [{"text": prompt}]}]},
-            timeout=TIMEOUT_SECONDS,
+            timeout=timeout,
         )
     except requests.RequestException as exc:
         raise LLMUnavailable("Không kết nối được Gemini, hãy thử lại.") from exc
@@ -84,7 +84,17 @@ def ask_json(prompt: str) -> dict:
         raise LLMUnavailable(
             "Không tìm thấy lệnh `claude` hay GEMINI_API_KEY. Phần luyện viết cần một trong hai."
         )
+    return _parse(reply)
 
+
+def gemini_json(prompt: str, timeout: int = 30) -> dict:
+    """Gemini only, for quick calls: the CLI takes a minute or more to answer."""
+    if not GEMINI_KEY:
+        raise LLMUnavailable("Chưa có GEMINI_API_KEY.")
+    return _parse(_ask_gemini(prompt, timeout))
+
+
+def _parse(reply: str) -> dict:
     match = re.search(r"\{.*\}", reply, re.S)
     if not match:
         raise LLMUnavailable("Không đọc được kết quả JSON từ mô hình.")

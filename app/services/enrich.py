@@ -1,17 +1,128 @@
-"""Enrichment pipeline: dictionary -> examples -> relations -> translation."""
-from . import dictionary, examples, translate
+"""Enrichment pipeline: Gemini first, then dictionary -> examples -> relations -> translation.
+
+One Gemini call gives the Vietnamese from context, examples already
+translated, and canonical forms of loosely typed idioms; it is Google's keyed
+API, so it also works from a cloud server where the free translation
+endpoints refuse. The free sources remain for when there is no key, the quota
+is spent, or the reply is unusable.
+"""
+import json
+import logging
+
+from . import dictionary, examples, llm, translate
+
+log = logging.getLogger("vocab")
 
 EXAMPLES_PER_WORD = 2
 
+LOOKUP_PROMPT = """You are an English-Vietnamese learner's dictionary.
+Describe the English term at the end. Reply with one JSON object only, with exactly these keys:
+- "word": the dictionary headword in lowercase. Fix a misspelling, and give the canonical form of a loosely typed idiom ("take a real stab" -> "take a stab").
+- "part_of_speech": its most common use: noun, verb, adjective, adverb, phrasal verb, idiom, ...
+- "phonetic": US IPA between slashes; "" for a phrase.
+- "vn_word": the natural Vietnamese equivalent in 1-4 words; "" when an idiom has none.
+- "en_definition": one clear, simple definition of the most common sense.
+- "vn_definition": that definition in natural Vietnamese.
+- "examples": two everyday sentences using the term in that sense, each {"en": ..., "vn": ...}.
+- "synonyms", "antonyms": up to 3 each, {"en": ..., "vn": ...}; [] when none fit.
+- "other_uses": up to 2 other common parts of speech, each {"pos", "en_meaning", "vn_meaning", "example_en", "example_vn"}. Leave out rare, technical, slang and symbol senses.
+If the term is not English or you do not know it, reply {"word": ""}.
+
+Example for "disprove":
+{"word": "disprove", "part_of_speech": "verb", "phonetic": "/dɪsˈpruːv/", "vn_word": "bác bỏ",
+ "en_definition": "to show that something is not true",
+ "vn_definition": "chứng minh rằng điều gì đó là sai",
+ "examples": [{"en": "The new evidence disproved his theory.", "vn": "Bằng chứng mới đã bác bỏ giả thuyết của anh ấy."},
+              {"en": "Nobody has been able to disprove her claim.", "vn": "Chưa ai có thể bác bỏ lời khẳng định của cô ấy."}],
+ "synonyms": [{"en": "refute", "vn": "bác bỏ"}, {"en": "debunk", "vn": "vạch trần"}, {"en": "rebut", "vn": "phản bác"}],
+ "antonyms": [{"en": "prove", "vn": "chứng minh"}, {"en": "confirm", "vn": "xác nhận"}],
+ "other_uses": []}
+
+Example for "book":
+{"word": "book", "part_of_speech": "noun", "phonetic": "/bʊk/", "vn_word": "quyển sách",
+ "en_definition": "a set of printed pages fastened together inside a cover, for reading",
+ "vn_definition": "tập giấy in được đóng lại trong một bìa, dùng để đọc",
+ "examples": [{"en": "She reads a book every week.", "vn": "Cô ấy đọc một quyển sách mỗi tuần."},
+              {"en": "I left my book on the bus.", "vn": "Tôi để quên quyển sách trên xe buýt."}],
+ "synonyms": [{"en": "volume", "vn": "tập sách"}, {"en": "novel", "vn": "tiểu thuyết"}],
+ "antonyms": [],
+ "other_uses": [{"pos": "verb", "en_meaning": "to arrange to have a seat, room or ticket at a later time",
+                 "vn_meaning": "đặt trước (chỗ, phòng, vé)",
+                 "example_en": "We booked a table for two.", "example_vn": "Chúng tôi đã đặt một bàn cho hai người."}]}
+
+Term: """
+
+
+def _text(value) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _pairs(items, limit: int) -> tuple[list[str], list[str]]:
+    """[{"en", "vn"}, ...] -> (english list, aligned vietnamese list)."""
+    rows = [i for i in items if isinstance(i, dict) and _text(i.get("en"))] if isinstance(items, list) else []
+    rows = rows[:limit]
+    return [_text(r["en"]) for r in rows], [_text(r.get("vn")) for r in rows]
+
+
+def _from_model(typed: str) -> dict | None:
+    """The whole card from one Gemini call, or None to fall back to the free sources."""
+    try:
+        reply = llm.gemini_json(LOOKUP_PROMPT + json.dumps(typed, ensure_ascii=False))
+    except llm.LLMUnavailable as exc:
+        if llm.GEMINI_KEY:
+            log.warning("Gemini lookup for %r failed: %s", typed, exc)
+        return None
+
+    word = _text(reply.get("word")).lower()
+    definition = _text(reply.get("en_definition"))
+    if not word or not definition:
+        return None
+
+    examples_en, examples_vn = _pairs(reply.get("examples"), EXAMPLES_PER_WORD)
+    synonyms_en, synonyms_vn = _pairs(reply.get("synonyms"), 3)
+    antonyms_en, antonyms_vn = _pairs(reply.get("antonyms"), 3)
+    uses = reply.get("other_uses") if isinstance(reply.get("other_uses"), list) else []
+    other_forms = [
+        {"pos": _text(u.get("pos")), "word": word, "en_meaning": _text(u.get("en_meaning")),
+         "vn_meaning": _text(u.get("vn_meaning")), "example_en": _text(u.get("example_en")),
+         "example_vn": _text(u.get("example_vn"))}
+        for u in uses if isinstance(u, dict) and _text(u.get("pos")) and _text(u.get("en_meaning"))
+    ][:2]
+
+    return {
+        "word": word,
+        "vn_word": _text(reply.get("vn_word")),
+        "typed_as": typed if typed != word else "",
+        "source": "gemini",
+        "part_of_speech": _text(reply.get("part_of_speech")),
+        "en_definition": definition,
+        "vn_definition": _text(reply.get("vn_definition")),
+        "phonetic": _text(reply.get("phonetic")),
+        "examples_en": examples_en,
+        "examples_vn": examples_vn,
+        "synonyms_en": synonyms_en,
+        "synonyms_vn": synonyms_vn,
+        "antonyms_en": antonyms_en,
+        "antonyms_vn": antonyms_vn,
+        "other_forms": other_forms,
+        "example_pool": [],
+        "missing": [] if len(examples_en) == EXAMPLES_PER_WORD else ["examples"],
+    }
+
 
 def enrich(word: str) -> dict:
-    """Run the full pipeline for one word.
+    """Look one word up: Gemini when it answers, otherwise the free sources."""
+    typed = word.strip().lower()
+    return _from_model(typed) or _from_sources(typed)
+
+
+def _from_sources(typed: str) -> dict:
+    """The free-source pipeline.
 
     Upfront translation is limited to the definition (and alternative-form
     meanings); examples/synonyms/antonyms are translated on demand to save
-    API calls, exactly as the spec asks.
+    API calls.
     """
-    typed = word.strip().lower()
     info = dictionary.lookup(typed)
 
     # A phrase may resolve to its canonical form ("take a real stab" ->

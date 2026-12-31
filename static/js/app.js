@@ -155,7 +155,9 @@ function wordCard(word, mode = 'saved', key = null) {
   if (word.missing?.length) notices.push(`Not found: ${esc(word.missing.join(', '))}. Save it, then use Edit.`);
 
   const actions = preview
-    ? `<div class="row">${translateExamples}</div>
+    ? `<div class="row">${translateExamples}
+         <button class="btn tiny ghost" data-edit data-key="${key}">Edit</button>
+       </div>
        <div class="card-footer">
          <button class="btn primary" data-save="${key}">Save</button>
          <button class="btn ghost" data-discard="${key}">Discard</button>
@@ -223,7 +225,11 @@ document.addEventListener('click', async (event) => {
   const discard = event.target.closest('[data-discard]');
   if (!translate && !fresh && !edit && !save && !discard) return;
 
-  if (edit) { openEditor(WORDS.get(Number(edit.dataset.edit))); return; }
+  if (edit) {
+    const key = edit.dataset.key;
+    openEditor(key ? PREVIEWS.get(key) : WORDS.get(Number(edit.dataset.edit)), key);
+    return;
+  }
 
   if (discard) {
     const key = discard.dataset.discard;
@@ -284,7 +290,8 @@ $('#add-save-all').onclick = async (event) => {
 };
 
 /* ------------------------------ manual editor ------------------------------ */
-function openEditor(word) {
+/* `key` set: an unsaved preview, edited in memory until its Save is pressed. */
+function openEditor(word, key = null) {
   if (!word) return;
   $('#modal-body').innerHTML = `
     <h2>Edit “${esc(word.word)}”</h2>
@@ -302,22 +309,26 @@ function openEditor(word) {
   $('#modal').classList.remove('hidden');
 
   $('#ed-save').onclick = async () => {
+    const examples = $('#ed-ex').value.split('\n').map((s) => s.trim()).filter(Boolean);
+    const fields = {
+      part_of_speech: $('#ed-pos').value.trim(),
+      vn_word: $('#ed-vnword').value.trim(),
+      vn_definition: $('#ed-vn').value.trim(),
+      en_definition: $('#ed-en').value.trim(),
+      examples_en: examples,
+      // Keep the translations unless the sentences they belong to changed.
+      examples_vn: examples.join('\n') === (word.examples_en || []).join('\n') ? (word.examples_vn || []) : [],
+    };
     try {
-      const updated = await api(`/api/words/${word.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          part_of_speech: $('#ed-pos').value.trim(),
-          vn_word: $('#ed-vnword').value.trim(),
-          vn_definition: $('#ed-vn').value.trim(),
-          en_definition: $('#ed-en').value.trim(),
-          examples_en: $('#ed-ex').value.split('\n').map((s) => s.trim()).filter(Boolean),
-          examples_vn: [],
-        }),
-      });
-      repaint(updated);
+      if (key) {
+        Object.assign(word, fields);
+        repaintPreview(key);
+      } else {
+        repaint(await api(`/api/words/${word.id}`, { method: 'PATCH', body: JSON.stringify(fields) }));
+        if ($('#view-db').classList.contains('is-active')) loadDatabase();
+      }
       $('#modal').classList.add('hidden');
-      toast('Saved.');
-      if ($('#view-db').classList.contains('is-active')) loadDatabase();
+      toast(key ? 'Updated. Press Save to keep the word.' : 'Saved.');
     } catch (err) { toast(err.message, 'err'); }
   };
 }

@@ -13,8 +13,9 @@ REST_URL = "https://en.wiktionary.org/api/rest_v1/page/definition/{title}"
 
 
 def _plain(markup: str) -> str:
-    """Wiktionary definitions arrive as HTML fragments."""
-    text = re.sub(r"<[^>]+>", "", markup or "")
+    """Wiktionary definitions arrive as HTML fragments, some with inline <style> blocks."""
+    text = re.sub(r"<style\b.*?</style>", "", markup or "", flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", "", text)
     return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
 
@@ -27,6 +28,8 @@ def entry(term: str) -> tuple[dict, str]:
     by_pos: dict[str, dict] = {}
     for group in payload.get("en", []):
         pos = (group.get("partOfSpeech") or "unknown").lower()
+        if pos == "symbol":  # ISO codes and the like ("boy" -> Bodo language)
+            continue
         bucket = by_pos.setdefault(
             pos, {"pos": pos, "definition": "", "examples": [], "synonyms": [], "antonyms": []}
         )
