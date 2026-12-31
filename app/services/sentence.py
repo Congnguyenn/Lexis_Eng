@@ -14,7 +14,8 @@ log = logging.getLogger("vocab")
 
 MAKE_PROMPT = """Write one Vietnamese sentence for each English word below, for a translation exercise.
 - 10 to 20 Vietnamese words, natural everyday Vietnamese, no English in it.
-- Its natural English translation must use that English word in the given sense.
+- Its natural English translation must use that English word in the given sense,
+  in a situation where a native speaker would really choose that word (e.g. "quadratic" belongs in maths, not in a garden).
 Reply with one JSON object only: {"sentences": [{"id": <id>, "vi": "..."}]}
 
 Example input: [{"id": 7, "word": "verdict", "meaning": "a decision made by a jury or judge"}]
@@ -24,8 +25,10 @@ Words: """
 
 GRADE_PROMPT = """You mark a Vietnamese learner's English translation.
 Reply with one JSON object only: {"word_ok": true|false, "word_hint": "...", "mistakes": [{"quote": "...", "hint": "..."}]}
-- "word_ok": true when the learner used the target word, or an inflected form of it, correctly in meaning and grammar.
-- "word_hint": when word_ok is false, one short Vietnamese sentence on what is wrong with the target word (missing, wrong form, wrong meaning); otherwise "".
+- The Vietnamese sentence was written for the target word, so the target word is right for the part of it that it translates:
+  never reject the target word because its meaning seems to fit the Vietnamese poorly or another word would sound better.
+- "word_ok": true when the learner's English contains the target word, or an inflected form of it, in a grammatical position.
+- "word_hint": when word_ok is false, one short Vietnamese sentence on what is wrong with the target word (missing, wrong form or part of speech); otherwise "".
 - "mistakes": every other grammar or spelling error, and any part whose meaning differs from the Vietnamese.
   "quote" is the exact words copied from the learner's English; "hint" is a short Vietnamese nudge naming the kind of error,
   e.g. "Động từ chưa chia ở thì quá khứ.", "Sai chính tả.", "Thiếu mạo từ.", "Thiếu ý “ba ngày”.".
@@ -69,7 +72,7 @@ def _uses(word: str, answer: str) -> bool:
 def grade(word, vietnamese: str, answer: str) -> dict:
     """{"word_ok", "word_hint", "mistakes": [{quote, hint}], "checked_by_ai"} for one attempt."""
     prompt = (GRADE_PROMPT + f"Vietnamese: {json.dumps(vietnamese, ensure_ascii=False)}\n"
-              f"Target word: {json.dumps(word.word)} (meaning: {json.dumps(word.en_definition or '')})\n"
+              f"Target word: {json.dumps(word.word)} (meaning: {json.dumps(word.en_definition or word.vn_definition or '', ensure_ascii=False)})\n"
               f"Learner: {json.dumps(answer, ensure_ascii=False)}\nReply:")
     try:
         reply = llm.gemini_json(prompt)

@@ -305,10 +305,9 @@ def mark_studied(word) -> dict:
     stands for tested knowledge only.
     """
     old = word.score if word.score is not None else 0
-    delta = config.get("study_pass")
-    word.score = max(0, min(100, old + delta))
+    word.score = max(0, min(100, old + config.get("study_pass")))
     word.times_seen = (word.times_seen or 0) + 1
-    return {"old_score": old, "new_score": word.score, "delta": delta}
+    return {"old_score": old, "new_score": word.score, "delta": word.score - old}
 
 
 def apply_result(word, correct: bool, hint_used: bool, elapsed_ms: int = 0) -> dict:
@@ -329,18 +328,21 @@ def apply_result(word, correct: bool, hint_used: bool, elapsed_ms: int = 0) -> d
         if old > reset_above:
             # Forgetting a word you had mastered means the mastery was not real:
             # send it back to zero rather than shaving off a fixed penalty.
-            delta = -old
             message = f"You had mastered this one — score reset to 0."
             word.score = 0
         else:
-            delta = settings["quiz_wrong_with_hint" if hint_used else "quiz_wrong_no_hint"]
+            penalty = settings["quiz_wrong_with_hint" if hint_used else "quiz_wrong_no_hint"]
             message = ("Wrong, even with a hint — this comes back soon."
                        if hint_used else "Wrong — this comes back soon.")
-            word.score = max(0, min(100, old + delta))
+            word.score = max(0, min(100, old + penalty))
+            if old == 0:
+                message += " The score is already 0, the lowest it goes."
+            elif old + penalty < 0:
+                message += f" The score stops at 0, so it lost {old} instead of {-penalty}."
 
     word.times_seen = (word.times_seen or 0) + 1
     if correct:
         word.times_correct = (word.times_correct or 0) + 1
 
-    return {"old_score": old, "new_score": word.score, "delta": delta, "message": message,
+    return {"old_score": old, "new_score": word.score, "delta": word.score - old, "message": message,
             "next_review_days": schedule(word, correct, hint_used)}

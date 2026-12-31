@@ -187,7 +187,8 @@ scores the word (used correctly or not); every other grammar or spelling mistake
 as a hint naming the kind of error ("Động từ chưa chia ở thì quá khứ."), never as the
 corrected sentence. Fix it and press **Check again**, which re-marks without changing the
 score, or **Skip fixing**. The prompts are in `app/services/sentence.py`. If Gemini can't
-mark, only the word's presence is checked, and the screen says so.
+mark, only the word's presence is checked, and the screen says so. Because the sentence is
+written for the word, the marker never rejects the word for fitting the sentence badly.
 
 **Review dates.** A correct answer without a hint, on a word that is due, pushes the next
 review out (1 → 3 → 7 → 16 → 37 days). A hint, or an answer before the due date, keeps the
@@ -208,7 +209,12 @@ Lower scores and never-seen words come up more often.
 | Wrong, hint used | −50 |
 | Wrong on a word above 70 | straight to 0 |
 
-Answers are checked on the server and never sent to the browser.
+**Skip** counts as wrong with a hint. Scores stay between 0 and 100, so a word already at 0
+loses nothing, and the screen shows the real change and says why.
+
+Answers are checked on the server and never sent to the browser. The score is saved just
+after the reply, so the result shows without waiting on the database. **End quiz** and
+**End session** (Study) stop early; what you already answered stays saved.
 
 ### Write
 Translate a Vietnamese paragraph (150 words by default) that uses 5 of your studied words

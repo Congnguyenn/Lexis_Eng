@@ -529,11 +529,18 @@ $('#study-skip').onclick = () => {
   advanceStudy();
 };
 
+$('#study-end').onclick = () => {
+  if (studyAudio) { studyAudio.pause(); studyAudio = null; }
+  if (study.learned.length || study.skipped.length) { showStudySummary(); return; }
+  $('#study-play').classList.add('hidden');
+  $('#study-setup').classList.remove('hidden');
+};
+
 function showStudySummary() {
   $('#study-play').classList.add('hidden');
   $('#study-summary').classList.remove('hidden');
   $('#study-summary').innerHTML = `
-    <h2>Session complete</h2>
+    <h2>${study.index < study.total ? `Ended after ${study.index} of ${study.total} cards` : 'Session complete'}</h2>
     <div class="stat-grid">
       <div class="stat"><span class="n">${study.learned.length}</span><span class="k">Studied</span></div>
       <div class="stat"><span class="n">${study.skipped.length}</span><span class="k">Skipped</span></div>
@@ -679,6 +686,7 @@ async function submitAnswer(skipped = false) {
 
   $('#quiz-submit').disabled = true;
   $('#quiz-skip').disabled = true;
+  if (!retry) $('#quiz-submit').textContent = 'Checking…';
   const recheck = $('#quiz-recheck');
   if (recheck) { recheck.disabled = true; recheck.textContent = 'Checking…'; }
   try {
@@ -703,6 +711,8 @@ async function submitAnswer(skipped = false) {
     toast(err.message, 'err');
     if (recheck) { recheck.disabled = false; recheck.textContent = 'Check again'; }
     if (!retry) { $('#quiz-submit').disabled = false; $('#quiz-skip').disabled = false; }
+  } finally {
+    $('#quiz-submit').textContent = 'Answer';
   }
 }
 
@@ -758,16 +768,24 @@ function showFeedback(result) {
   };
 }
 
+/* Ending early keeps every answer already given: each one was saved when it was marked. */
+$('#quiz-end').onclick = () => {
+  if (quiz.log.length) { showSummary(); return; }
+  $('#quiz-play').classList.add('hidden');
+  $('#quiz-setup').classList.remove('hidden');
+};
+
 function showSummary() {
+  const answered = quiz.log.length;
   const correct = quiz.log.filter((r) => r.correct).length;
   const weak = quiz.log.filter((r) => r.new_score < 30);
   $('#quiz-play').classList.add('hidden');
   $('#quiz-summary').classList.remove('hidden');
   $('#quiz-summary').innerHTML = `
-    <h2>Session summary</h2>
+    <h2>${answered < quiz.total ? `Ended after ${answered} of ${quiz.total} questions` : 'Session summary'}</h2>
     <div class="stat-grid">
-      <div class="stat"><span class="n">${correct}/${quiz.total}</span><span class="k">Correct</span></div>
-      <div class="stat"><span class="n">${Math.round((correct / quiz.total) * 100)}%</span><span class="k">Accuracy</span></div>
+      <div class="stat"><span class="n">${correct}/${answered}</span><span class="k">Correct</span></div>
+      <div class="stat"><span class="n">${Math.round((correct / answered) * 100)}%</span><span class="k">Accuracy</span></div>
       <div class="stat"><span class="n">${quiz.log.length - correct}</span><span class="k">Missed</span></div>
       <div class="stat"><span class="n">${weak.length}</span><span class="k">Review soon</span></div>
     </div>

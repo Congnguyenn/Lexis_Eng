@@ -4,6 +4,7 @@ import json
 import logging
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -17,6 +18,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from . import access
+from . import db as db_module
 from .access import current_profile
 from .db import SessionLocal, get_db, init_db
 from .models import Word, WritingSession, utcnow
@@ -169,6 +171,34 @@ def _sessions(db: Session, profile: str):
 
 def _find(db: Session, profile: str, term: str) -> Word | None:
     return _words(db, profile).filter(func.lower(Word.word) == term).first()
+
+
+# Scores are written after the reply: with Turso every write is a network round
+# trip, and the learner should see "correct" the moment the answer is checked.
+# One worker keeps the writes in order.
+SCORED_FIELDS = ("score", "times_seen", "times_correct", "due_at", "interval_days", "last_reviewed")
+_writer = ThreadPoolExecutor(max_workers=1)
+
+
+def _save_after_reply(db: Session, row: Word) -> None:
+    if db_module.OFFLINE_READONLY:
+        db.commit()  # raises: offline must still be reported, not silently dropped
+        return
+    word_id, profile = row.id, row.profile
+    values = {field: getattr(row, field) for field in SCORED_FIELDS}
+    db.rollback()
+    _writer.submit(_write_scores, word_id, profile, values)
+
+
+def _write_scores(word_id: int, profile: str, values: dict) -> None:
+    db = SessionLocal()
+    try:
+        _words(db, profile).filter(Word.id == word_id).update(values, synchronize_session=False)
+        db.commit()
+    except Exception:  # noqa: BLE001 - no request to fail any more; keep the reason
+        logging.getLogger("vocab").exception("saving the score of word %s failed", word_id)
+    finally:
+        db.close()
 
 
 @app.get("/api/profiles")
@@ -930,8 +960,9 @@ def study_learned(payload: dict = Body(...), db: Session = Depends(get_db), prof
 
     result = quiz_service.mark_studied(row)
     row.last_reviewed = utcnow()
-    db.commit()
-    return {"matched": True, "word": row.word, **result}
+    word = row.word
+    _save_after_reply(db, row)
+    return {"matched": True, "word": word, **result}
 
 
 @app.post("/api/quiz/start")
@@ -996,9 +1027,7 @@ def quiz_answer(payload: dict = Body(...), db: Session = Depends(get_db), profil
         _as_int(payload.get("elapsed_ms")),
     )
     row.last_reviewed = utcnow()
-    db.commit()
-
-    return {
+    reply = {
         "correct": correct,
         "expected": expected,
         "word": row.word,
@@ -1006,3 +1035,5 @@ def quiz_answer(payload: dict = Body(...), db: Session = Depends(get_db), profil
         **result,
         **marking,
     }
+    _save_after_reply(db, row)
+    return reply
