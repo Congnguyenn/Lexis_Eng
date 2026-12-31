@@ -1388,6 +1388,7 @@ function renderSync(status) {
   rows.push(['Last backup', status.last_snapshot
     ? `${esc(ago(status.last_snapshot.at))} <span class="muted small">· ${esc(status.last_snapshot.file)} (${status.snapshot_count} kept)</span>`
     : 'never']);
+  if (status.version) rows.push(['Running', `<code>${esc(status.version)}</code>`]);
   if (status.error) rows.push(['Last error', `<span class="muted small">${esc(status.error)}</span>`]);
 
   $('#sync-body').innerHTML = rows

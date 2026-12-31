@@ -9,15 +9,18 @@ Studio) stands in. The CLI wins whenever both are present.
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import subprocess
+import time
 
 import requests
 
 log = logging.getLogger("vocab")
 
 TIMEOUT_SECONDS = 240
+RETRY_PAUSES = (1, 2)  # seconds before the 2nd and 3rd attempt
 
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
 # The "-latest" alias follows Google's current Flash model, so a retired
@@ -49,17 +52,23 @@ def _ask_claude(prompt: str) -> str:
 
 
 def _ask_gemini(prompt: str, timeout: int = TIMEOUT_SECONDS) -> str:
-    try:
-        response = requests.post(
-            GEMINI_URL.format(model=GEMINI_MODEL),
-            # Key in a header, not the URL, so it never lands in a log line.
-            headers={"x-goog-api-key": GEMINI_KEY},
-            # No JSON mode: ask_json extracts the object from plain text, as for claude.
-            json={"contents": [{"parts": [{"text": prompt}]}]},
-            timeout=timeout,
-        )
-    except requests.RequestException as exc:
-        raise LLMUnavailable("Không kết nối được Gemini, hãy thử lại.") from exc
+    # Google's advice for 429 and 5xx: retry with growing, jittered pauses.
+    for pause in (*RETRY_PAUSES, None):
+        try:
+            response = requests.post(
+                GEMINI_URL.format(model=GEMINI_MODEL),
+                # Key in a header, not the URL, so it never lands in a log line.
+                headers={"x-goog-api-key": GEMINI_KEY},
+                # No JSON mode: ask_json extracts the object from plain text, as for claude.
+                json={"contents": [{"parts": [{"text": prompt}]}]},
+                timeout=timeout,
+            )
+        except requests.RequestException as exc:
+            raise LLMUnavailable("Không kết nối được Gemini, hãy thử lại.") from exc
+        if pause is None or not (response.status_code == 429 or response.status_code >= 500):
+            break
+        log.info("Gemini returned %s, retrying in about %ss", response.status_code, pause)
+        time.sleep(pause + random.uniform(0, 0.5))
 
     if response.status_code == 429:
         raise LLMUnavailable("Đã hết lượt Gemini miễn phí hôm nay — thử lại sau.")

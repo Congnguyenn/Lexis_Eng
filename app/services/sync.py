@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -152,11 +153,30 @@ def pull() -> dict:
     return {"synced": True, "at": _last_sync.isoformat() + "Z"}
 
 
+def _running_version() -> str:
+    """"branch @ commit" of the code running now: Render's variables, else the local checkout."""
+    branch = os.environ.get("RENDER_GIT_BRANCH", "")
+    commit = os.environ.get("RENDER_GIT_COMMIT", "")
+    if not commit:
+        try:
+            def git(*args: str) -> str:
+                return subprocess.run(["git", *args], cwd=BASE_DIR, capture_output=True,
+                                      text=True, timeout=5).stdout.strip()
+            branch, commit = git("rev-parse", "--abbrev-ref", "HEAD"), git("rev-parse", "HEAD")
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    return f"{branch} @ {commit[:7]}" if commit else ""
+
+
+VERSION = _running_version()  # read once: the code does not change until a restart
+
+
 def describe() -> dict:
     """Everything the sync panel shows, in one round trip."""
     local_ok, latency_ms, error = _probe()
     newest = snapshots()
     return {
+        "version": VERSION,
         "backend": backend(),
         "target": _redact(DATABASE_URL),
         "syncable": is_replica(),

@@ -223,7 +223,9 @@ review** shows when the word is due. **★** adds a word to the picked study lis
 Average score, accuracy, score bands, the writing trend, streak, and weekly activity.
 
 ### Settings
-Every scoring number, with its default beside it, plus the Sync and backup panel.
+Every scoring number, with its default beside it, plus the Sync and backup panel. Its
+**Running** row names the branch and commit this copy runs (on Render, from
+`RENDER_GIT_BRANCH` / `RENDER_GIT_COMMIT`).
 
 ---
 
