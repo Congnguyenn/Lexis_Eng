@@ -177,8 +177,17 @@ the skipped ones. A study pass gives `study_pass` points but doesn't count as a 
 answer.
 
 ### Quiz
-Six question types: meaning, fill the blank, synonym, Vietnamese → English, listening,
-spelling.
+Six question types, picked at random for each word: meaning, **translate**, synonym,
+Vietnamese → English, listening, spelling.
+
+**Translate** (needs `GEMINI_API_KEY`; otherwise it is the old *fill the blank* on a stored
+example). Gemini writes a 10–20-word Vietnamese sentence for the word, one call for the whole
+session, and you translate it using that word. Gemini then marks it: the first submission
+scores the word (used correctly or not); every other grammar or spelling mistake comes back
+as a hint naming the kind of error ("Động từ chưa chia ở thì quá khứ."), never as the
+corrected sentence. Fix it and press **Check again**, which re-marks without changing the
+score, or **Skip fixing**. The prompts are in `app/services/sentence.py`. If Gemini can't
+mark, only the word's presence is checked, and the screen says so.
 
 **Review dates.** A correct answer without a hint, on a word that is due, pushes the next
 review out (1 → 3 → 7 → 16 → 37 days). A hint, or an answer before the due date, keeps the

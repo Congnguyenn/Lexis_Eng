@@ -16,7 +16,8 @@ HIGH_SHARE = 0.10
 
 QUESTION_TYPES = (
     "mc_definition",
-    "fill_blank",
+    "fill_blank",  # only when Gemini cannot write "translate" sentences
+    "translate",
     "mc_synonym",
     "reverse_lookup",
     "listening",
@@ -166,7 +167,7 @@ def _blank(sentence: str, word: str) -> tuple[str, str]:
     return sentence[: match.start()] + "______" + sentence[match.end() :], match.group(0)
 
 
-def available_types(word, corpus_size: int, has_definitions: int) -> list[str]:
+def available_types(word, corpus_size: int, has_definitions: int, translate: bool = False) -> list[str]:
     types = ["listening"]
     if word.vn_definition:
         types += ["reverse_lookup", "spelling"]
@@ -174,17 +175,23 @@ def available_types(word, corpus_size: int, has_definitions: int) -> list[str]:
             types.append("mc_definition")
     elif word.en_definition:
         types.append("spelling")
-    if word.examples_en:
+    if translate:
+        types.append("translate")  # replaces fill_blank: a new sentence beats a seen example
+    elif word.examples_en:
         types.append("fill_blank")
     if word.synonyms_en and corpus_size >= 4:
         types.append("mc_synonym")
     return types
 
 
-def build_question(word, corpus: list, index: int) -> dict:
-    """One question payload. Never contains the answer."""
+def build_question(word, corpus: list, index: int, translate: bool = False) -> dict:
+    """One question payload. Never contains the answer.
+
+    A "translate" question comes back without its sentence: the caller asks
+    Gemini for all of a session's sentences in one call, then fills them in.
+    """
     with_defs = sum(1 for w in corpus if w.vn_definition)
-    qtype = random.choice(available_types(word, len(corpus), with_defs))
+    qtype = random.choice(available_types(word, len(corpus), with_defs, translate))
 
     question = {
         "index": index,
@@ -220,6 +227,9 @@ def build_question(word, corpus: list, index: int) -> dict:
             hint_text=blanked,
             example_index=idx,
         )
+
+    elif qtype == "translate":
+        question.update(prompt=f"Dịch sang tiếng Anh, dùng từ “{word.word}”:", input="long")
 
     elif qtype == "mc_synonym":
         correct = random.choice(word.synonyms_en)

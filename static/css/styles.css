@@ -239,6 +239,9 @@ input[type="search"] { max-width: 320px; }
 .feedback { margin-top: 16px; border-radius: 12px; padding: 14px 16px; border: 1px solid var(--line); }
 .feedback.ok { background: var(--accent-dim); border-color: var(--accent); }
 .feedback.no { background: var(--second-dim); border-color: var(--second); }
+.feedback .fix { margin-top: 10px; }
+.feedback .fix ul { margin: 6px 0 0 18px; padding: 0; }
+.feedback .fix li { margin: 3px 0; }
 .delta { font-weight: 600; }
 
 /* ------------------------------ database ------------------------------ */

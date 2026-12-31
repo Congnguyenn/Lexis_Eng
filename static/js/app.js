@@ -570,6 +570,7 @@ function showStudySummary() {
 const TYPE_LABEL = {
   mc_definition: 'Pick the meaning',
   fill_blank: 'Fill the blank',
+  translate: 'Translate',
   mc_synonym: 'Pick the synonym',
   reverse_lookup: 'Vietnamese → English',
   listening: 'Listening',
@@ -626,6 +627,7 @@ function renderQuestion() {
   quiz.current = question;
   quiz.hintUsed = false;
   quiz.picked = null;
+  quiz.answered = false;
   quiz.startedAt = Date.now();
 
   $('#quiz-progress').style.width = `${(quiz.index / quiz.total) * 100}%`;
@@ -635,6 +637,7 @@ function renderQuestion() {
   $('#quiz-hint-text').textContent = question.hint_text || '';
   $('#quiz-feedback').innerHTML = '';
   $('#quiz-submit').disabled = false;
+  $('#quiz-skip').disabled = false;
 
   const isQuestionAudio = AUDIO_IS_QUESTION.has(question.type);
   $('#quiz-audio').innerHTML = `${speaker(question.audio_text)}
@@ -651,11 +654,18 @@ function renderQuestion() {
       };
     });
   } else {
-    $('#quiz-answer-area').innerHTML = `<div class="row"><input type="text" id="quiz-text"
-      placeholder="Type your answer…" autocomplete="off" spellcheck="false" /></div>`;
+    $('#quiz-answer-area').innerHTML = question.input === 'long'
+      ? `<textarea id="quiz-text" rows="3" placeholder="Write the English sentence…"
+           autocomplete="off" spellcheck="false"></textarea>`
+      : `<div class="row"><input type="text" id="quiz-text"
+           placeholder="Type your answer…" autocomplete="off" spellcheck="false" /></div>`;
     const field = $('#quiz-text');
     field.focus();
-    field.onkeydown = (e) => { if (e.key === 'Enter') $('#quiz-submit').click(); };
+    field.onkeydown = (e) => {
+      if (e.key !== 'Enter' || e.shiftKey) return;
+      e.preventDefault();
+      (quiz.answered ? $('#quiz-recheck') : $('#quiz-submit'))?.click();
+    };
   }
 
   if (isQuestionAudio) play(question.audio_text, 'us');
@@ -665,8 +675,12 @@ async function submitAnswer(skipped = false) {
   const question = quiz.current;
   const answer = skipped ? '' : (quiz.picked ?? ($('#quiz-text')?.value || ''));
   if (!skipped && !answer.trim()) { toast('Pick or type an answer.', 'err'); return; }
+  const retry = quiz.answered;  // a corrected translation: re-marked, not re-scored
 
   $('#quiz-submit').disabled = true;
+  $('#quiz-skip').disabled = true;
+  const recheck = $('#quiz-recheck');
+  if (recheck) { recheck.disabled = true; recheck.textContent = 'Checking…'; }
   try {
     const result = await api('/api/quiz/answer', {
       method: 'POST',
@@ -674,17 +688,44 @@ async function submitAnswer(skipped = false) {
         word_id: question.word_id,
         type: question.type,
         answer,
+        sentence: question.type === 'translate' ? question.hint_text : undefined,
+        retry,
         example_index: question.example_index,
         hint_used: quiz.hintUsed || skipped,
         elapsed_ms: Date.now() - quiz.startedAt,
       }),
     });
+    if (retry) { paintFix(result); return; }
+    quiz.answered = true;
     quiz.log.push(result);
     showFeedback(result);
   } catch (err) {
     toast(err.message, 'err');
-    $('#quiz-submit').disabled = false;
+    if (recheck) { recheck.disabled = false; recheck.textContent = 'Check again'; }
+    if (!retry) { $('#quiz-submit').disabled = false; $('#quiz-skip').disabled = false; }
   }
+}
+
+/* Translation marking: what is wrong, never the corrected sentence. */
+const cleanSentence = (r) => r.word_ok && !(r.mistakes || []).length;
+
+function paintFix(result) {
+  const lines = [
+    ...(result.word_ok ? [] : [`<li><b>${esc(result.expected)}</b> — ${esc(result.word_hint)}</li>`]),
+    ...(result.mistakes || []).map((m) => `<li><b>“${esc(m.quote)}”</b> — ${esc(m.hint)}</li>`),
+  ];
+  const note = result.checked_by_ai === false
+    ? '<div class="small muted">Gemini đang không chấm được — chỉ kiểm tra bạn có dùng từ này.</div>' : '';
+  const done = cleanSentence(result);
+  $('#quiz-fix').innerHTML = (done
+    ? '<div class="fix"><b>Câu của bạn đã đúng.</b></div>'
+    : `<div class="fix"><b>Sửa lại câu ở trên rồi bấm “Check again”:</b><ul>${lines.join('')}</ul></div>`) + note;
+  const recheck = $('#quiz-recheck');
+  recheck.classList.toggle('hidden', done);
+  recheck.disabled = false;
+  recheck.textContent = 'Check again';
+  $('#quiz-next').textContent = done ? (quiz.index + 1 < quiz.total ? 'Next' : 'See summary') : 'Skip fixing';
+  (done ? $('#quiz-next') : $('#quiz-text')).focus();
 }
 
 $('#quiz-submit').onclick = () => submitAnswer(false);
@@ -699,11 +740,17 @@ function showFeedback(result) {
         ${result.vn_definition ? `· ${esc(result.vn_definition)}` : ''}</div>
       <div class="small delta">Score ${result.old_score} → ${result.new_score} (${sign}${result.delta})
         · next review ${result.next_review_days === 1 ? 'tomorrow' : `in ${result.next_review_days} days`}</div>
-      <div class="row"><button class="btn primary" id="quiz-next">
+      <div id="quiz-fix"></div>
+      <div class="row">
+        <button class="btn hidden" id="quiz-recheck">Check again</button>
+        <button class="btn primary" id="quiz-next">
         ${quiz.index + 1 < quiz.total ? 'Next' : 'See summary'}</button></div>
     </div>`;
   $('#quiz-submit').disabled = true;
+  $('#quiz-skip').disabled = true;
   $('#quiz-next').focus();
+  $('#quiz-recheck').onclick = () => submitAnswer(false);
+  if (quiz.current.type === 'translate' && $('#quiz-text').value.trim()) paintFix(result);
   $('#quiz-next').onclick = () => {
     quiz.index += 1;
     if (quiz.index < quiz.total) renderQuestion();

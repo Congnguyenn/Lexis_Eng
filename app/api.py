@@ -25,6 +25,7 @@ from .services import enrich as enrich_service
 from .services import config as config_service
 from .services import grammar, llm
 from .services import quiz as quiz_service
+from .services import sentence as sentence_service
 from .services import sync as sync_service
 from .services import writing as writing_service
 from .services import translate, tts
@@ -954,19 +955,40 @@ def quiz_start(payload: dict = Body(...), db: Session = Depends(get_db), profile
     size, notice = quiz_service.resolve_size(len(pool), mode, value,
                                              "picked list" if picked else "due list" if due_only else "collection")
     selected = quiz_service.pick_words(pool, size)
-    questions = [quiz_service.build_question(w, corpus, i) for i, w in enumerate(selected)]
+    questions = [quiz_service.build_question(w, corpus, i, bool(llm.GEMINI_KEY))
+                 for i, w in enumerate(selected)]
+    # One Gemini call writes every "translate" sentence of the session; a word it
+    # skipped gets another question type instead.
+    sentences = sentence_service.make([w for w, q in zip(selected, questions) if q["type"] == "translate"])
+    for i, (word, question) in enumerate(zip(selected, questions)):
+        if question["type"] == "translate":
+            if word.id in sentences:
+                question["hint_text"] = sentences[word.id]
+            else:
+                questions[i] = quiz_service.build_question(word, corpus, i)
     return {"notice": notice, "total": len(questions), "questions": questions}
 
 
 @app.post("/api/quiz/answer")
 def quiz_answer(payload: dict = Body(...), db: Session = Depends(get_db), profile: str = Profile) -> dict:
     row = _require(db, _as_int(payload.get("word_id"), -1), profile)
-    correct, expected = quiz_service.check(
-        row,
-        payload.get("type", "spelling"),
-        payload.get("answer", ""),
-        _as_int(payload.get("example_index"), -1),
-    )
+    marking = {}
+    if payload.get("type") == "translate":
+        # Gemini marks the sentence. Only the first submission scores the word;
+        # later ones ("retry") just re-mark the learner's corrections.
+        answer = str(payload.get("answer") or "")
+        marking = (sentence_service.grade(row, str(payload.get("sentence") or ""), answer) if answer.strip()
+                   else {"word_ok": False, "checked_by_ai": False, "mistakes": [], "word_hint": ""})
+        correct, expected = marking["word_ok"], row.word
+        if payload.get("retry"):
+            return {"correct": correct, "expected": expected, "word": row.word, "retry": True, **marking}
+    else:
+        correct, expected = quiz_service.check(
+            row,
+            payload.get("type", "spelling"),
+            payload.get("answer", ""),
+            _as_int(payload.get("example_index"), -1),
+        )
     result = quiz_service.apply_result(
         row,
         correct,
@@ -982,4 +1004,5 @@ def quiz_answer(payload: dict = Body(...), db: Session = Depends(get_db), profil
         "word": row.word,
         "vn_definition": row.vn_definition,
         **result,
+        **marking,
     }
