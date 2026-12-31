@@ -170,7 +170,7 @@ Vietnamese or fix typos. Until it is saved, the card's chip
 shows which source answered.
 
 ### Study
-Pick a number of words or a share of the collection. **Only the words I picked** uses
+Pick a number of words, or a percent of them (25% of 80 words = 20). **Only the words I picked** uses
 the words starred on the Words screen. Each card is read aloud (it can be turned off);
 retype the word to move on. **Back** goes to the previous card, and the summary offers
 the skipped ones. A study pass gives `study_pass` points but doesn't count as a correct
@@ -183,7 +183,8 @@ spelling.
 **Review dates.** A correct answer without a hint, on a word that is due, pushes the next
 review out (1 → 3 → 7 → 16 → 37 days). A hint, or an answer before the due date, keeps the
 gap; a miss brings the word back tomorrow. Words never quizzed are due now. **Only words
-due for review** (on by default) quizzes just those.
+due for review** (on by default) quizzes just those. **Only the words I picked** quizzes the
+★ list; ticking it clears *due*, since a picked list is rarely all due (tick both to combine).
 
 **Selection.** About 90% of the words are ones that need work and 10% are already known.
 Lower scores and never-seen words come up more often.

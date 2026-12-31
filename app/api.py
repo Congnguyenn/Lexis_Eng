@@ -942,14 +942,17 @@ def quiz_start(payload: dict = Body(...), db: Session = Depends(get_db), profile
     if not corpus:
         raise HTTPException(status_code=400, detail="Kho từ đang trống — hãy thêm từ trước.")
 
-    # "Due only" narrows what is asked; distractors still come from everything.
-    due_only = bool(payload.get("due"))
-    pool = [w for w in corpus if quiz_service.is_due(w)] if due_only else corpus
+    # "Picked" and "due only" narrow what is asked; distractors still come from everything.
+    picked, due_only = bool(payload.get("starred")), bool(payload.get("due"))
+    pool = [w for w in corpus if (not picked or w.starred) and (not due_only or quiz_service.is_due(w))]
     if not pool:
-        raise HTTPException(status_code=400, detail="Hôm nay không còn từ nào đến hạn ôn — giỏi lắm!")
+        detail = ("Chưa có từ nào trong danh sách đã chọn (★)." if picked and not due_only
+                  else "Không có từ đã chọn nào đến hạn ôn — bỏ dấu “due” để ôn tất cả." if picked
+                  else "Hôm nay không còn từ nào đến hạn ôn — giỏi lắm!")
+        raise HTTPException(status_code=400, detail=detail)
 
     size, notice = quiz_service.resolve_size(len(pool), mode, value,
-                                             "due list" if due_only else "collection")
+                                             "picked list" if picked else "due list" if due_only else "collection")
     selected = quiz_service.pick_words(pool, size)
     questions = [quiz_service.build_question(w, corpus, i) for i, w in enumerate(selected)]
     return {"notice": notice, "total": len(questions), "questions": questions}

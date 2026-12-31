@@ -589,8 +589,13 @@ function bindSizeChooser(prefix, hints) {
     };
   });
 }
-bindSizeChooser('quiz', { count: 'Minimum 20 words.', percent: 'Minimum 10% of the collection.' });
-bindSizeChooser('study', { count: 'Suggested: 20 words. Lower is fine.', percent: 'Share of the collection.' });
+bindSizeChooser('quiz', { count: 'Minimum 20 words.',
+  percent: 'Percent of the words in play, minimum 10% (25% of 80 words = 20 questions).' });
+bindSizeChooser('study', { count: 'Suggested: 20 words. Lower is fine.',
+  percent: 'Percent of the words in play (25% of 80 words = 20 cards).' });
+
+// A picked list is usually not all due: picking it means "quiz these", so stop filtering by due.
+$('#quiz-starred').onchange = (event) => { if (event.target.checked) $('#quiz-due').checked = false; };
 
 $('#quiz-start').onclick = async () => {
   try {
@@ -600,6 +605,7 @@ $('#quiz-start').onclick = async () => {
         mode: $('#quiz-mode .is-active').dataset.mode,
         value: Number($('#quiz-value').value),
         due: $('#quiz-due').checked,
+        starred: $('#quiz-starred').checked,
       }),
     });
     if (data.notice) toast(data.notice);
@@ -771,10 +777,12 @@ const starButton = (word) => `<button class="star${word.starred ? ' on' : ''}"
 /* Called from refreshStats, so the count on the Study screen and the one on
    the Words screen can never disagree: both are drawn from the same reply. */
 function paintPicked(count) {
-  const box = $('#study-starred');
-  $('#study-starred-count').textContent = count;
-  box.disabled = count === 0;
-  if (!count) box.checked = false;
+  ['study', 'quiz'].forEach((screen) => {
+    const box = $(`#${screen}-starred`);
+    $(`#${screen}-starred-count`).textContent = count;
+    box.disabled = count === 0;
+    if (!count) box.checked = false;
+  });
   $('#db-picked-bar').classList.toggle('hidden', count === 0);
   $('#db-picked-count').textContent = `${count} word${count === 1 ? '' : 's'} picked for study`;
 }

@@ -68,7 +68,7 @@
         <h2>Study session</h2>
         <div class="seg" id="study-mode">
           <button class="seg-item is-active" data-mode="count">By count</button>
-          <button class="seg-item" data-mode="percent">By share</button>
+          <button class="seg-item" data-mode="percent">By percent</button>
         </div>
         <div class="row">
           <input type="number" id="study-value" value="20" min="1" />
@@ -117,13 +117,15 @@
         <h2>Quiz session</h2>
         <div class="seg" id="quiz-mode">
           <button class="seg-item is-active" data-mode="count">By count</button>
-          <button class="seg-item" data-mode="percent">By share</button>
+          <button class="seg-item" data-mode="percent">By percent</button>
         </div>
         <div class="row">
           <input type="number" id="quiz-value" value="20" min="1" />
           <span class="muted small" id="quiz-hint">Minimum 20 words.</span>
         </div>
         <div class="checks">
+          <label class="check"><input type="checkbox" id="quiz-starred" disabled />
+            <span>Only the words I picked (<b id="quiz-starred-count">0</b>)</span></label>
           <label class="check"><input type="checkbox" id="quiz-due" checked />
             <span>Only words due for review (<b id="quiz-due-count">0</b>) — each correct answer
             spaces the next review further out</span></label>
