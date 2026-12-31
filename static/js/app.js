@@ -864,20 +864,17 @@ document.addEventListener('click', async (event) => {
   }
 
   if (star) {
-    star.disabled = true;
-    try {
-      const word = await api(`/api/words/${star.dataset.star}/star`, { method: 'POST' });
-      WORDS.set(word.id, word);
-      toast(word.starred ? `“${word.word}” added to the study list.`
-                         : `“${word.word}” removed from the study list.`);
-      // Repaint rather than patch the button: the filtered view has to drop
-      // the row that no longer belongs in it.
-      if (dbPickedOnly) loadDatabase();
-      else { star.outerHTML = starButton(word); refreshStats(); }
-    } catch (err) {
-      toast(err.message, 'err');
-      star.disabled = false;
-    }
+    const id = Number(star.dataset.star);
+    const word = WORDS.get(id);
+    if (!word) return;
+    const starred = !word.starred;
+    word.starred = starred;
+    if (dbPickedOnly && !starred) star.closest('tr').remove();
+    else star.outerHTML = starButton(word);
+    paintPicked(Math.max(0, Number($('#study-starred-count').textContent) + (starred ? 1 : -1)));
+    queueWrite(id, () => api(`/api/words/${id}/star`, {
+      method: 'POST', body: JSON.stringify({ starred }),
+    })).catch((err) => { toast(err.message, 'err'); loadDatabase(); });
     return;
   }
 
@@ -899,13 +896,27 @@ document.addEventListener('click', async (event) => {
 
   if (remove) {
     if (!confirm(`Delete “${remove.dataset.word}”?`)) return;
-    try {
-      await api(`/api/words/${remove.dataset.remove}`, { method: 'DELETE' });
-      toast(`Deleted “${remove.dataset.word}”.`);
-      loadDatabase();
-    } catch (err) { toast(err.message, 'err'); }
+    const id = Number(remove.dataset.remove);
+    remove.closest('tr').remove();
+    WORDS.delete(id);
+    queueWrite(id, () => api(`/api/words/${id}`, { method: 'DELETE' }))
+      .then(() => { toast(`Deleted “${remove.dataset.word}”.`); refreshStats(); })
+      .catch((err) => { toast(err.message, 'err'); loadDatabase(); });
   }
 });
+
+/* Star and Delete repaint at once and write in the background: each write
+   crosses the network to the database, and waiting for it made every click
+   lag. Writes for one word run in order, so a quick star-unstar-star ends
+   as the screen shows. */
+const pendingWrites = new Map();
+function queueWrite(id, request) {
+  const next = (pendingWrites.get(id) || Promise.resolve()).catch(() => {}).then(request);
+  pendingWrites.set(id, next);
+  const done = () => { if (pendingWrites.get(id) === next) pendingWrites.delete(id); };
+  next.then(done, done);
+  return next;
+}
 
 /* ============================== WRITE ============================== */
 let writing = null;

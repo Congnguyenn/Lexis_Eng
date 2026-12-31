@@ -333,8 +333,12 @@ def _require(db: Session, word_id: int, profile: str) -> Word:
 
 @app.delete("/api/words/{word_id}")
 def delete_word(word_id: int, db: Session = Depends(get_db), profile: str = Profile) -> dict:
-    db.delete(_require(db, word_id, profile))
+    # One statement: with Turso every write is a network round trip, so no
+    # SELECT first; the profile filter keeps another learner's ids out.
+    deleted = _words(db, profile).filter(Word.id == word_id).delete(synchronize_session=False)
     db.commit()
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Không tìm thấy từ này.")
     return {"status": "deleted", "id": word_id}
 
 
@@ -394,10 +398,16 @@ def star_word(
     """Put one word on the hand-picked study list, or take it off.
 
     Sending no body toggles, which is what the star button in the word list
-    wants; sending {"starred": true|false} sets it outright, which is what a
-    bulk action wants. Both return the row, so the caller repaints from truth
-    rather than from what it assumed it just did.
+    wants; sending {"starred": true|false} sets it outright in one UPDATE (the
+    word list does this, painting the star before the server answers).
     """
+    if isinstance(payload.get("starred"), bool):
+        changed = _words(db, profile).filter(Word.id == word_id).update(
+            {Word.starred: payload["starred"]}, synchronize_session=False)
+        db.commit()
+        if not changed:
+            raise HTTPException(status_code=404, detail="Không tìm thấy từ này.")
+        return {"id": word_id, "starred": payload["starred"]}
     row = _require(db, word_id, profile)
     row.starred = bool(payload.get("starred", not row.starred))
     db.commit()
