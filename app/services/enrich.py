@@ -58,10 +58,15 @@ def _text(value) -> str:
 
 
 def _pairs(items, limit: int) -> tuple[list[str], list[str]]:
-    """[{"en", "vn"}, ...] -> (english list, aligned vietnamese list)."""
+    """[{"en", "vn"}, ...] -> (english list, aligned vietnamese list).
+
+    One blank translation empties the Vietnamese list, so the card's Translate
+    button (shown only for an empty list) can still fill it in.
+    """
     rows = [i for i in items if isinstance(i, dict) and _text(i.get("en"))] if isinstance(items, list) else []
     rows = rows[:limit]
-    return [_text(r["en"]) for r in rows], [_text(r.get("vn")) for r in rows]
+    vn = [_text(r.get("vn")) for r in rows]
+    return [_text(r["en"]) for r in rows], vn if all(vn) else []
 
 
 def _from_model(typed: str) -> dict | None:
