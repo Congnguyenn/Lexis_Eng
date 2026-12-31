@@ -80,7 +80,7 @@ class UnknownTerm(ValueError):
 def _from_model(typed: str) -> dict | None:
     """The whole card from one Gemini call, or None to fall back to the free sources."""
     try:
-        reply = llm.gemini_json(LOOKUP_PROMPT + json.dumps(typed, ensure_ascii=False), timeout=60)
+        reply = llm.gemini_json(LOOKUP_PROMPT + json.dumps(typed, ensure_ascii=False), timeout=30)
     except llm.LLMUnavailable as exc:
         if llm.GEMINI_KEY:
             log.warning("Gemini lookup for %r failed: %s", typed, exc)

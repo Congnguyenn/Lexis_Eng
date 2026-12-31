@@ -26,6 +26,10 @@ GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
 # The "-latest" alias follows Google's current Flash model, so a retired
 # version never breaks the app. Pin one with VOCAB_GEMINI_MODEL if needed.
 GEMINI_MODEL = os.environ.get("VOCAB_GEMINI_MODEL", "gemini-flash-latest")
+# Lookups and translations need seconds, not a minute: current Flash models
+# think at "medium" by default, Flash-Lite at "minimal" (Google's thinking docs).
+# If Google retires this name, the call falls back to GEMINI_MODEL.
+GEMINI_FAST_MODEL = os.environ.get("VOCAB_GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 
@@ -51,18 +55,22 @@ def _ask_claude(prompt: str) -> str:
     return result.stdout
 
 
-def _ask_gemini(prompt: str, timeout: int = TIMEOUT_SECONDS) -> str:
+def _ask_gemini(prompt: str, timeout: int = TIMEOUT_SECONDS, model: str = GEMINI_MODEL) -> str:
+    started = time.monotonic()
     # Google's advice for 429 and 5xx: retry with growing, jittered pauses.
     for pause in (*RETRY_PAUSES, None):
         try:
             response = requests.post(
-                GEMINI_URL.format(model=GEMINI_MODEL),
+                GEMINI_URL.format(model=model),
                 # Key in a header, not the URL, so it never lands in a log line.
                 headers={"x-goog-api-key": GEMINI_KEY},
                 # No JSON mode: ask_json extracts the object from plain text, as for claude.
                 json={"contents": [{"parts": [{"text": prompt}]}]},
                 timeout=timeout,
             )
+        except requests.Timeout as exc:
+            log.warning("Gemini %s gave no answer within %ss", model, timeout)
+            raise LLMUnavailable("Gemini trả lời quá chậm, hãy thử lại.") from exc
         except requests.RequestException as exc:
             raise LLMUnavailable("Không kết nối được Gemini, hãy thử lại.") from exc
         if pause is None or not (response.status_code == 429 or response.status_code >= 500):
@@ -70,6 +78,10 @@ def _ask_gemini(prompt: str, timeout: int = TIMEOUT_SECONDS) -> str:
         log.info("Gemini returned %s, retrying in about %ss", response.status_code, pause)
         time.sleep(pause + random.uniform(0, 0.5))
 
+    log.info("Gemini %s answered %s in %.1fs", model, response.status_code, time.monotonic() - started)
+    if response.status_code == 404 and model != GEMINI_MODEL:
+        log.warning("Gemini model %s not found; using %s", model, GEMINI_MODEL)
+        return _ask_gemini(prompt, timeout, GEMINI_MODEL)
     if response.status_code == 429:
         raise LLMUnavailable("Đã hết lượt Gemini miễn phí hôm nay — thử lại sau.")
     if not response.ok:
@@ -96,11 +108,26 @@ def ask_json(prompt: str) -> dict:
     return _parse(reply)
 
 
-def gemini_json(prompt: str, timeout: int = 30) -> dict:
-    """Gemini only, for quick calls: the CLI takes a minute or more to answer."""
+_fast_down_until = 0.0  # after a failure, quick calls skip Gemini for a while
+
+
+def gemini_json(prompt: str, timeout: int = 20) -> dict:
+    """Gemini's fast model only, for quick calls: the CLI takes a minute or more.
+
+    One failure pauses quick calls for 60 s, so a Gemini outage costs one wait,
+    not one wait per definition, example and synonym of every word looked up.
+    """
+    global _fast_down_until
     if not GEMINI_KEY:
         raise LLMUnavailable("Chưa có GEMINI_API_KEY.")
-    return _parse(_ask_gemini(prompt, timeout))
+    if time.monotonic() < _fast_down_until:
+        raise LLMUnavailable("Gemini vừa lỗi, tạm bỏ qua trong một phút.")
+    try:
+        reply = _ask_gemini(prompt, timeout, GEMINI_FAST_MODEL)
+    except LLMUnavailable:  # an outage; a malformed reply below is not one
+        _fast_down_until = time.monotonic() + 60
+        raise
+    return _parse(reply)
 
 
 def _parse(reply: str) -> dict:

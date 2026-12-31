@@ -157,7 +157,10 @@ With `GEMINI_API_KEY` set, one Gemini request per word fills the whole card: the
 meaning, definition, IPA, two examples with translations, synonyms and antonyms. You can type
 **Vietnamese** (`giảm thiểu` → *mitigate*), a **typo** (`recieve` → *receive*) or an
 **inflected form** (`mitigations` → *mitigation*, `went` → *go*); the card says what you typed
-and what it shows. Something Gemini cannot recognise is an error, not an empty card. The prompt
+and what it shows. Something Gemini cannot recognise is an error, not an empty card.
+Lookups and translations use the fast `gemini-3.5-flash-lite` (`VOCAB_GEMINI_FAST_MODEL`);
+writing exercises use `gemini-flash-latest` (`VOCAB_GEMINI_MODEL`). After a Gemini failure,
+lookups skip Gemini for a minute instead of waiting on it again for every word. The prompt
 is `LOOKUP_PROMPT` in `app/services/enrich.py`. Without a key, or when Gemini fails or the
 free daily limit runs out, the free sources take over: dictionaryapi.dev, then Wiktionary,
 then shorter versions of the phrase (Wiktionary's "plural of …" / "past of …" entries lead
