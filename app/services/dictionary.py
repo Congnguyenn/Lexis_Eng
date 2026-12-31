@@ -4,8 +4,18 @@ Source chain: dictionaryapi.dev (rich single-word entries) -> Wiktionary
 (idioms, collocations, rare words) -> shortened variants of the phrase. The
 first source that yields a definition wins.
 """
+import re
+
 from . import wiktionary
 from .http import get_json
+
+# Wiktionary's inflection stubs: "plural of mitigation", "simple past and past
+# participle of mitigate", "present participle and gerund of run".
+FORM_OF = re.compile(
+    r"^[\w\s-]*\b(?:plural|past|participle|gerund|singular|comparative|superlative)\b"
+    r"[\w\s-]*\bof ([a-z][a-z' -]*?)\.?$",
+    re.I,
+)
 
 DICT_URL = "https://api.dictionaryapi.dev/api/v2/entries/en/{word}"
 DATAMUSE_URL = "https://api.datamuse.com/words"
@@ -116,12 +126,23 @@ def shorter_forms(phrase: str) -> list[str]:
     return list(dict.fromkeys(v for v in variants if v and v != phrase))[:MAX_VARIANTS]
 
 
-def lookup(term: str) -> dict:
+def lookup(term: str, follow_forms: bool = True) -> dict:
     """Fetch and flatten an entry for a word or a phrase.
 
     Always returns a well-formed dict; empty fields simply mean nothing was
-    found and the UI should let the user fill them in.
+    found and the UI should let the user fill them in. An inflected form
+    ("mitigations") is looked up as its base form ("mitigation") instead.
     """
+    result = _lookup(term)
+    base = FORM_OF.match(result["en_definition"]) if follow_forms and result["found"] else None
+    if base and base.group(1).lower() != result["resolved_as"].lower():
+        inner = lookup(base.group(1), follow_forms=False)
+        if inner["found"]:
+            return inner
+    return result
+
+
+def _lookup(term: str) -> dict:
     term = term.strip()
     result = {
         "word": term,

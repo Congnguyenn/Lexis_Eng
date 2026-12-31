@@ -251,6 +251,8 @@ def _preview(term: str, profile: str) -> dict:
         if existing:
             return {"status": "duplicate", "typed": term, "data": existing.to_dict()}
         return {"status": "preview", "typed": term, "data": data}
+    except enrich_service.UnknownTerm as exc:  # a typo, not a fault: no traceback in the log
+        return {"status": "error", "typed": term, "data": {"word": term}, "error": str(exc)}
     except Exception as exc:  # noqa: BLE001 - one bad term must not kill the batch
         logging.getLogger("vocab").exception("lookup failed for %s", term)
         return {"status": "error", "typed": term, "data": {"word": term}, "error": str(exc)}
@@ -501,7 +503,10 @@ async def quick_add(payload: dict = Body(...), profile: str = Profile) -> dict:
             if existing:
                 return {"status": "duplicate", "word": existing.to_dict()}
 
-            data = enrich_service.enrich(term)
+            try:
+                data = enrich_service.enrich(term)
+            except enrich_service.UnknownTerm as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
             # The lookup may correct the term ("disproved" -> "disprove").
             existing = _find(db, profile, data["word"])
             if existing:

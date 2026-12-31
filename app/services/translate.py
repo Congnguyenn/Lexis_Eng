@@ -1,5 +1,12 @@
-"""English -> Vietnamese translation with a fallback provider and a memo cache."""
+"""English -> Vietnamese translation with fallback providers and a memo cache.
+
+The two free endpoints refuse requests from cloud servers such as Render's,
+so Gemini (keyed, works anywhere) is the last provider.
+"""
+import json
 import logging
+
+from . import llm
 
 log = logging.getLogger("vocab")
 
@@ -18,6 +25,16 @@ def _mymemory(text: str) -> str:
     return MyMemoryTranslator(source="en-GB", target="vi-VN").translate(text) or ""
 
 
+def _gemini(text: str) -> str:
+    if not llm.GEMINI_KEY:
+        return ""
+    reply = llm.gemini_json(
+        'Translate the English text into natural Vietnamese. Reply with {"vi": "..."} only.\n'
+        "Text: " + json.dumps(text, ensure_ascii=False)
+    )
+    return reply.get("vi") if isinstance(reply.get("vi"), str) else ""
+
+
 def to_vi(text: str) -> str:
     """Translate one string. Returns '' if every provider fails - never raises."""
     text = (text or "").strip()
@@ -26,7 +43,7 @@ def to_vi(text: str) -> str:
     if text in _cache:
         return _cache[text]
 
-    for provider in (_google, _mymemory):
+    for provider in (_google, _mymemory, _gemini):
         try:
             result = (provider(text) or "").strip()
             if result:

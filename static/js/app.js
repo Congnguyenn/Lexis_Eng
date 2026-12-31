@@ -151,7 +151,7 @@ function wordCard(word, mode = 'saved', key = null) {
     </div>`).join('');
 
   const notices = [];
-  if (word.typed_as) notices.push(`No entry for “${esc(word.typed_as)}” — looked up “${esc(word.word)}”.`);
+  if (word.typed_as) notices.push(`You typed “${esc(word.typed_as)}” — showing “${esc(word.word)}”.`);
   if (word.missing?.length) notices.push(`Not found: ${esc(word.missing.join(', '))}. Save it, then use Edit.`);
 
   const actions = preview
@@ -398,8 +398,8 @@ $('#add-btn').onclick = () => {
 
     if (message.status === 'error') {
       if (slot) slot.outerHTML = `<div class="panel"><b>${esc(message.typed)}</b>
-        <div class="muted small">Failed: ${esc(message.error)}</div></div>`;
-      toast(`Lookup failed for “${message.typed}”.`, 'err');
+        <div class="muted small">${esc(message.error)}</div></div>`;
+      toast(message.error || `Lookup failed for “${message.typed}”.`, 'err');
       return;
     }
 

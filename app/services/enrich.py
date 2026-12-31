@@ -16,8 +16,12 @@ log = logging.getLogger("vocab")
 EXAMPLES_PER_WORD = 2
 
 LOOKUP_PROMPT = """You are an English-Vietnamese learner's dictionary.
-Describe the English term at the end. Reply with one JSON object only, with exactly these keys:
-- "word": the dictionary headword in lowercase. Fix a misspelling, and give the canonical form of a loosely typed idiom ("take a real stab" -> "take a stab").
+Describe the term at the end. Reply with one JSON object only, with exactly these keys:
+- "word": the English dictionary headword in lowercase, worked out like this:
+  - Vietnamese input: the English word or phrase that best matches it ("con trai" -> "boy", "giảm thiểu" -> "mitigate").
+  - A misspelling: the word that was meant ("recieve" -> "receive", "mitgation" -> "mitigation").
+  - An inflected form: its base form. Plural -> singular, -ing / -ed / -s / irregular past -> the verb, comparative or superlative -> the adjective ("mitigations" -> "mitigation", "running" -> "run", "went" -> "go", "better" -> "good"). Keep a form that has its own entry and meaning ("glasses", "interesting", "news").
+  - A loosely typed idiom: its canonical form ("take a real stab" -> "take a stab").
 - "part_of_speech": its most common use: noun, verb, adjective, adverb, phrasal verb, idiom, ...
 - "phonetic": US IPA between slashes; "" for a phrase.
 - "vn_word": the natural Vietnamese equivalent in 1-4 words; "" when an idiom has none.
@@ -26,7 +30,7 @@ Describe the English term at the end. Reply with one JSON object only, with exac
 - "examples": two everyday sentences using the term in that sense, each {"en": ..., "vn": ...}.
 - "synonyms", "antonyms": up to 3 each, {"en": ..., "vn": ...}; [] when none fit.
 - "other_uses": up to 2 other common parts of speech, each {"pos", "en_meaning", "vn_meaning", "example_en", "example_vn"}. Leave out rare, technical, slang and symbol senses.
-If the term is not English or you do not know it, reply {"word": ""}.
+If you cannot tell which English word is meant (gibberish, or a misspelling with no clear intended word), reply {"word": ""}.
 
 Example for "disprove":
 {"word": "disprove", "part_of_speech": "verb", "phonetic": "/dɪsˈpruːv/", "vn_word": "bác bỏ",
@@ -69,18 +73,24 @@ def _pairs(items, limit: int) -> tuple[list[str], list[str]]:
     return [_text(r["en"]) for r in rows], vn if all(vn) else []
 
 
+class UnknownTerm(ValueError):
+    """Gemini answered, and no English word could be made of the term."""
+
+
 def _from_model(typed: str) -> dict | None:
     """The whole card from one Gemini call, or None to fall back to the free sources."""
     try:
-        reply = llm.gemini_json(LOOKUP_PROMPT + json.dumps(typed, ensure_ascii=False))
+        reply = llm.gemini_json(LOOKUP_PROMPT + json.dumps(typed, ensure_ascii=False), timeout=60)
     except llm.LLMUnavailable as exc:
         if llm.GEMINI_KEY:
             log.warning("Gemini lookup for %r failed: %s", typed, exc)
         return None
 
     word = _text(reply.get("word")).lower()
+    if not word:
+        raise UnknownTerm(f"Không nhận ra “{typed}”. Kiểm tra lại chính tả.")
     definition = _text(reply.get("en_definition"))
-    if not word or not definition:
+    if not definition:
         return None
 
     examples_en, examples_vn = _pairs(reply.get("examples"), EXAMPLES_PER_WORD)

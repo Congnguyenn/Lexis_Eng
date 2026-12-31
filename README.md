@@ -154,12 +154,16 @@ Each result is a card with **Save**, **Discard** and **Edit** (fix anything befo
 plus **Save all**.
 
 With `GEMINI_API_KEY` set, one Gemini request per word fills the whole card: the Vietnamese
-meaning, definition, IPA, two examples with translations, synonyms and antonyms, and the
-canonical form of a loosely typed idiom (`take a real stab` → `take a stab`). The prompt
+meaning, definition, IPA, two examples with translations, synonyms and antonyms. You can type
+**Vietnamese** (`giảm thiểu` → *mitigate*), a **typo** (`recieve` → *receive*) or an
+**inflected form** (`mitigations` → *mitigation*, `went` → *go*); the card says what you typed
+and what it shows. Something Gemini cannot recognise is an error, not an empty card. The prompt
 is `LOOKUP_PROMPT` in `app/services/enrich.py`. Without a key, or when Gemini fails or the
 free daily limit runs out, the free sources take over: dictionaryapi.dev, then Wiktionary,
-then shorter versions of the phrase, with examples from [Tatoeba](https://tatoeba.org),
-synonyms from Datamuse, and Google Translate for the Vietnamese. Until it is saved, the card's chip
+then shorter versions of the phrase (Wiktionary's "plural of …" / "past of …" entries lead
+to the base word), with examples from [Tatoeba](https://tatoeba.org), synonyms from Datamuse,
+and Google Translate, then MyMemory, then Gemini for the Vietnamese. The backup can't read
+Vietnamese or fix typos. Until it is saved, the card's chip
 shows which source answered.
 
 ### Study
